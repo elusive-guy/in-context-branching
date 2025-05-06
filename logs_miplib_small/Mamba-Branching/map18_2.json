@@ -1,0 +1,20 @@
+{
+    "name": "map18",
+    "policy": "TreeGate",
+    "llm": "mamba",
+    "seed": 2,
+    "nnodes": 939,
+    "fair_nnodes": 939,
+    "nnodes_left": 0,
+    "nLP_iterations": 595703,
+    "max_depth": 29,
+    "status": "infeasible",
+    "gap": 0.0,
+    "primal_bound": -847.0,
+    "dual_bound": 1e+20,
+    "primaldualintegral": 1937.6791417311151,
+    "scip_solve_time": 324.535815,
+    "scip_presolve_time": 3.020509,
+    "opt_time_process": 324.581818353,
+    "opt_time_wallclock": 324.53587913513184
+}

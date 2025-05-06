@@ -1,0 +1,19 @@
+{
+    "name": "seymour1",
+    "policy": "TreeGate",
+    "seed": 0,
+    "nnodes": 1875,
+    "fair_nnodes": 1875,
+    "nnodes_left": 0,
+    "nLP_iterations": 309873,
+    "max_depth": 28,
+    "status": "infeasible",
+    "gap": 0.0,
+    "primal_bound": 410.76370139,
+    "dual_bound": 1e+20,
+    "primaldualintegral": 111.41374079688204,
+    "scip_solve_time": 70.058496,
+    "scip_presolve_time": 0.204761,
+    "opt_time_process": 70.075887063,
+    "opt_time_wallclock": 70.05855417251587
+}

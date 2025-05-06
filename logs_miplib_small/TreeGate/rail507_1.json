@@ -1,0 +1,19 @@
+{
+    "name": "rail507",
+    "policy": "TreeGate",
+    "seed": 1,
+    "nnodes": 3576,
+    "fair_nnodes": 3576,
+    "nnodes_left": 0,
+    "nLP_iterations": 687592,
+    "max_depth": 50,
+    "status": "infeasible",
+    "gap": 0.0,
+    "primal_bound": 174.0,
+    "dual_bound": 1e+20,
+    "primaldualintegral": 1212.8134416521848,
+    "scip_solve_time": 362.636981,
+    "scip_presolve_time": 4.587486,
+    "opt_time_process": 362.718087397,
+    "opt_time_wallclock": 362.63703513145447
+}

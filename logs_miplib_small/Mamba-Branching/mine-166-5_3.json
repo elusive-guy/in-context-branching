@@ -1,0 +1,20 @@
+{
+    "name": "mine-166-5",
+    "policy": "TreeGate",
+    "llm": "mamba",
+    "seed": 3,
+    "nnodes": 1518,
+    "fair_nnodes": 1518,
+    "nnodes_left": 0,
+    "nLP_iterations": 28294,
+    "max_depth": 55,
+    "status": "infeasible",
+    "gap": 0.0,
+    "primal_bound": -566395707.87083,
+    "dual_bound": 1e+20,
+    "primaldualintegral": 955.7059656481688,
+    "scip_solve_time": 56.191818,
+    "scip_presolve_time": 3.798216,
+    "opt_time_process": 56.205765360999976,
+    "opt_time_wallclock": 56.19187664985657
+}

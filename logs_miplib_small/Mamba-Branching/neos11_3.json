@@ -1,0 +1,20 @@
+{
+    "name": "neos11",
+    "policy": "TreeGate",
+    "llm": "mamba",
+    "seed": 3,
+    "nnodes": 2493,
+    "fair_nnodes": 2493,
+    "nnodes_left": 0,
+    "nLP_iterations": 1225127,
+    "max_depth": 29,
+    "status": "infeasible",
+    "gap": 0.0,
+    "primal_bound": 9.0,
+    "dual_bound": 1e+20,
+    "primaldualintegral": 5852.407676370459,
+    "scip_solve_time": 205.524984,
+    "scip_presolve_time": 0.149929,
+    "opt_time_process": 205.53503393899996,
+    "opt_time_wallclock": 205.52503728866577
+}

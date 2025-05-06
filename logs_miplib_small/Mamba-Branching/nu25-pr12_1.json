@@ -1,0 +1,20 @@
+{
+    "name": "nu25-pr12",
+    "policy": "TreeGate",
+    "llm": "mamba",
+    "seed": 1,
+    "nnodes": 898,
+    "fair_nnodes": 898,
+    "nnodes_left": 0,
+    "nLP_iterations": 20079,
+    "max_depth": 23,
+    "status": "infeasible",
+    "gap": 0.0,
+    "primal_bound": 53905.0,
+    "dual_bound": 1e+20,
+    "primaldualintegral": 37.30959659518426,
+    "scip_solve_time": 18.475967,
+    "scip_presolve_time": 0.296222,
+    "opt_time_process": 18.482241214000055,
+    "opt_time_wallclock": 18.476038932800293
+}
