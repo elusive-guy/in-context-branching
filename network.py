@@ -338,17 +338,77 @@ class TreeGateNet(nn.Module):
 #     d_conv=4,    # Local convolution width
 #     expand=2,    # Block expansion factor
 # ).to(args.device)
+
+
+# class GroupedMamba(nn.Module):
+#     def __init__(self, d_model, max_seq_length):
+#         super().__init__()
+#         self.mamba = Mamba(
+#             d_model=8, # Model dimension d_model
+#             d_state=64,  # SSM state expansion factor, typically 64 or 128
+#             d_conv=4,    # Local convolution width
+#             expand=2,    # Block expansion factor
+#         )
+#         # 定义组间位置编码（可学习或固定）
+#         self.position_embed = nn.Embedding(max_seq_length, d_model)  # 与输入同维度        
+#     def forward(self, x, position_ids):
+#         position_embed = self.position_embed(position_ids)
+#         x = x + position_embed  # 将位置编码加到输入
+#         return self.mamba(x)
+
+class AttentionReducer(nn.Module):
+    def __init__(self, feature_dim=8):
+        super(AttentionReducer, self).__init__()
+        self.attention = nn.Sequential(
+            nn.Linear(feature_dim, feature_dim // 2),
+            nn.Tanh(),
+            nn.Linear(feature_dim // 2, 1),
+            nn.Softmax(dim=1)
+        )
+    
+    def forward(self, x):
+        # x shape: (batch_size, max_seq_len, candidate_num, infium)
+        if len(x.shape) == 4:
+            batch_size, max_seq_len, candidate_num, infium = x.shape
+            # 计算注意力权重: (batch_size, max_seq_len, candidate_num, 1)
+            attn_weights = self.attention(x)
+            
+            # 加权求和: (batch_size, max_seq_len, 8)
+            output = torch.sum(x * attn_weights, dim=2)
+            
+            # 为了满足后面的结构，特意改一下把第2个维度留出来
+            output = output.view(batch_size, max_seq_len, 1, infium)
+            
+            return output
+        elif len(x.shape) == 3:
+            batch_size, candidate_num, infium = x.shape
+            # 计算注意力权重: (batch_size, candidate_num, 1)
+            attn_weights = self.attention(x)
+            
+            # 加权求和: (batch_size, 8)
+            output = torch.sum(x * attn_weights, dim=1)
+            
+            output = output.view(batch_size, 1, infium)
+
+            return output
+    
 class GroupedMamba(nn.Module):
     def __init__(self, d_model, max_seq_length):
         super().__init__()
         self.mamba = Mamba(
-            d_model=8, # Model dimension d_model
+            d_model=d_model, # Model dimension d_model
             d_state=64,  # SSM state expansion factor, typically 64 or 128
             d_conv=4,    # Local convolution width
             expand=2,    # Block expansion factor
         )
         # 定义组间位置编码（可学习或固定）
         self.position_embed = nn.Embedding(max_seq_length, d_model)  # 与输入同维度        
+        # self.projection = nn.Sequential(
+        #     nn.Linear(d_model, d_model // 2),
+        #     nn.ReLU(),
+        #     nn.Linear(d_model // 2, 1),
+        # )
+        # self.reducer = AttentionReducer(feature_dim=d_model)
     def forward(self, x, position_ids):
         position_embed = self.position_embed(position_ids)
         x = x + position_embed  # 将位置编码加到输入

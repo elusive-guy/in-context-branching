@@ -249,7 +249,8 @@ if __name__ == '__main__':
 
     writer = SummaryWriter(log_dir='logs/{}/{}'.format(args.instance_name, args.run_id))
 
-    clip_train_loader, clip_valid_loader = get_data_loader_clip(args, args.data_type)
+    if args.is_clip:
+        clip_train_loader, clip_valid_loader = get_data_loader_clip(args, args.data_type)
     
   
     clip_model = TreeGateNet(

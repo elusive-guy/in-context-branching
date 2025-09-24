@@ -106,7 +106,7 @@ def process_evaluate(SEED, instances_name, instance_file_path, clip_model, llm_m
         
     exp_dict_list.append(exp_dict)
     # 为了防止误操作，改成续写模式
-    with open(f"logs_miplib_all_1/{args.run_id}_{args.evaluate_id}/{name}_{SEED}.json", "a", encoding="utf-8") as f:
+    with open(f"logs_miplib_{args.data_type}_{args.run_id}_{args.evaluate_id}/{args.llm_name}/{name}_{SEED}.json", "a", encoding="utf-8") as f:
         json.dump(exp_dict, f, indent=4)
     
     # return 
@@ -139,8 +139,11 @@ if __name__ == '__main__':
     parser.add_argument('--is_finetune_clip', action='store_true', help='Whether clip is finetuned or not')
     parser.add_argument('--is_use_llm', action='store_true', help='Whether llm is used or not')
     parser.add_argument('--is_init', action='store_true', help='init the seq')
-    parser.add_argument('--data_type', type=str, default="mid_easy", help='data type')
+    parser.add_argument('--data_type', type=str, default="less", help='data type')
+    parser.add_argument('--evaluate_type', type=str, default="test", help='evaluate type')
     parser.add_argument('--num_workers', type=int, default=8, help='num workers')
+    parser.add_argument('--epoch_num', type=int, default=99, help='epoch num')
+
 
     args = parser.parse_args()
 
@@ -161,12 +164,20 @@ if __name__ == '__main__':
             infimum=8
         )
     else:
-        raise ValueError("Invalid LLM name")
-    
+        if args.is_use_llm:
+
+            raise ValueError("Invalid LLM name")
+
+        else:
+            print("Use TreeGateNet")
+            clip_model = TreeGateNet(
+                infimum=8
+            )
+
     if args.is_finetune_clip:
         clip_model.load_state_dict(
             torch.load(
-                "{}/model_finetune_{}.pth".format(save_path, 49),
+                "{}/model_finetune_{}.pth".format(save_path, args.epoch_num),
                 map_location="cpu",
                 weights_only=True
             )
@@ -174,7 +185,7 @@ if __name__ == '__main__':
     else:
         clip_model.load_state_dict(
             torch.load(
-                "{}/model_{}.pth".format(save_path, 49),
+                "{}/model_{}.pth".format(save_path, args.epoch_num),
                 map_location="cpu",
                 weights_only=True
             )
@@ -183,18 +194,7 @@ if __name__ == '__main__':
     clip_model.eval()
 
     if args.is_use_llm:
-        if LLM_NAME == "gpt2" or LLM_NAME == "distilgpt2":
-            llm_model = AutoModelForCausalLM.from_pretrained(
-                f"./peft_models/{run_id}/{run_id}",
-                # quantization_config=bnb_config,
-                # attn_implementation="flash_attention_2",  # 需安装 flash-attn
-                # torch_dtype = torch.bfloat16,  # 使用 FP16 进行计算
-                # torch_dtype = torch.bfloat16,  # 使用 FP16 进行计算
-                # device_map="auto"  # 自动分配到 GPU
-                device_map = DEVICE,  # 指定 GPU 编号
-                # low_cpu_mem_usage=True,  # 减少CPU内存使用
-            )  
-        elif LLM_NAME == "transformer":
+        if LLM_NAME == "transformer":
             from network import TransformerDecoder
             llm_model = TransformerDecoder(
                 8, args.max_embed_ids
@@ -202,7 +202,7 @@ if __name__ == '__main__':
             try:
                 llm_model.load_state_dict(
                     torch.load(
-                        f"./peft_models/{run_id}/{LLM_NAME}_49.pth",
+                        f"./sequence_models/{run_id}/{LLM_NAME}_{args.epoch_num}.pth",
                         map_location="cpu",
                         weights_only=True
                     ),
@@ -212,7 +212,7 @@ if __name__ == '__main__':
             except:
                 llm_model.load_state_dict(
                     remove_module_prefix(torch.load(
-                        f"./peft_models/{run_id}/{LLM_NAME}_49.pth",
+                        f"./sequence_models/{run_id}/{LLM_NAME}_{args.epoch_num}.pth",
                         map_location="cpu",
                         weights_only=True
                     ))
@@ -226,7 +226,7 @@ if __name__ == '__main__':
             try:
                 llm_model.load_state_dict(
                     torch.load(
-                        f"./peft_models/{run_id}/mamba_49.pth",
+                        f"./sequence_models/{run_id}/mamba_{args.epoch_num}.pth",
                         map_location="cpu",
                         weights_only=True
                     )
@@ -235,7 +235,7 @@ if __name__ == '__main__':
             except:
                 llm_model.load_state_dict(
                     remove_module_prefix(torch.load(
-                        f"./peft_models/{run_id}/mamba_49.pth",
+                        f"./sequence_models/{run_id}/mamba_{args.epoch_num}.pth",
                         map_location="cpu",
                         weights_only=True
                     ))
@@ -245,11 +245,11 @@ if __name__ == '__main__':
         llm_model = None
 
     
-    if not os.path.exists(f"logs_miplib_all_1/{args.run_id}_{args.evaluate_id}"):
-        os.makedirs(f"logs_miplib_all_1/{args.run_id}_{args.evaluate_id}")
+    if not os.path.exists(f"logs_miplib_{args.data_type}_{args.run_id}_{args.evaluate_id}/{args.llm_name}"):
+        os.makedirs(f"logs_miplib_{args.data_type}_{args.run_id}_{args.evaluate_id}/{args.llm_name}")
     
     logging.basicConfig(
-        filename=f'./logs_miplib_all_1/{args.run_id}_{args.evaluate_id}/results.log',
+        filename=f'./logs_miplib_{args.data_type}_{args.run_id}_{args.evaluate_id}/{args.llm_name}/results.log',
         level=logging.INFO
     )
     
@@ -268,27 +268,42 @@ if __name__ == '__main__':
 
     if args.data_type == "less":
         instances = [
-                str(path) for path in Path("/home/data1/branch-search-trees-dataset/test_instances").glob("*.mps.gz")
+                str(path) for path in Path(f"/home/data1/branch-search-trees-dataset/{args.evaluate_type}_instances").glob("*.mps.gz")
             ]
             
         instances_name = [
-            path.name.split(".")[0] for path in Path("/home/data1/branch-search-trees-dataset/test_instances").glob("*.mps.gz")
+            path.name.split(".")[0] for path in Path(f"/home/data1/branch-search-trees-dataset/{args.evaluate_type}_instances").glob("*.mps.gz")
         ]
     elif args.data_type == "mid_easy":
         
-        with open("/home/data1/TBranT-dataset/test_instances/info.json", "r") as f:
-            info_dict = json.load(f)
+        # with open("/home/data1/TBranT-dataset/test_instances/info.json", "r") as f:
+        #     info_dict = json.load(f)
         
-        hard_instances_name = info_dict["hard"]
+        # hard_instances_name = info_dict["hard"]
+        # instances = [
+        #     str(path) for path in Path("/home/data1/TBranT-dataset/test_instances").glob("*.mps.gz")
+        #     if path.name.split(".")[0] not in hard_instances_name
+        # ]
+        
+        # instances_name = [
+        #     path.name.split(".")[0] for path in Path("/home/data1/TBranT-dataset/test_instances").glob("*.mps.gz")
+        #     if path.name.split(".")[0] not in hard_instances_name
+        # ]
+        
+
+        # hard_instances_name = info_dict["hard"]
         instances = [
+            # str(path) for path in Path("/home/data1/TBranT-dataset-Own/test_instances_easy").glob("*.mps.gz")
             str(path) for path in Path("/home/data1/TBranT-dataset/test_instances").glob("*.mps.gz")
-            if path.name.split(".")[0] not in hard_instances_name
+            # if path.name.split(".")[0] not in hard_instances_name
         ]
         
         instances_name = [
+            # path.name.split(".")[0] for path in Path("/home/data1/TBranT-dataset-Own/test_instances_easy").glob("*.mps.gz")
             path.name.split(".")[0] for path in Path("/home/data1/TBranT-dataset/test_instances").glob("*.mps.gz")
-            if path.name.split(".")[0] not in hard_instances_name
+            # if path.name.split(".")[0] not in hard_instances_name
         ]
+        
     elif args.data_type == "mid_hard":
         with open("/home/data1/TBranT-dataset/test_instances/info.json", "r") as f:
             info_dict = json.load(f)
@@ -305,19 +320,25 @@ if __name__ == '__main__':
         ]
     
     elif args.data_type == "hard":
-        with open("/home/data1/benchmark/info.json", "r") as f:
-            info_dict = json.load(f)
+        # with open("/home/data1/benchmark/info.json", "r") as f:
+        #     info_dict = json.load(f)
         
-        hard_instances_name = info_dict["hard"]
+        # hard_instances_name = info_dict["hard"]
         
+        # instances = [
+        #     str(path) for path in Path("/home/data1/benchmark").glob("*.mps.gz")
+        #     if path.name.split(".")[0] in hard_instances_name
+        # ]
+        
+        # instances_name = [
+        #     path.name.split(".")[0] for path in Path("/home/data1/benchmark").glob("*.mps.gz")
+        #     if path.name.split(".")[0] in hard_instances_name
+        # ]
         instances = [
-            str(path) for path in Path("/home/data1/benchmark").glob("*.mps.gz")
-            if path.name.split(".")[0] in hard_instances_name
+            str(path) for path in Path("/home/data1/mamba-branching-hard").glob("*.mps.gz")
         ]
-        
         instances_name = [
-            path.name.split(".")[0] for path in Path("/home/data1/benchmark").glob("*.mps.gz")
-            if path.name.split(".")[0] in hard_instances_name
+            path.name.split(".")[0] for path in Path("/home/data1/mamba-branching-hard").glob("*.mps.gz")
         ]
     
     else:

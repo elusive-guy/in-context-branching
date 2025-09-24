@@ -926,6 +926,12 @@ class SeqEvalEnv:
         m.setBoolParam('randomization/permutevars', True)
         m.setIntParam('randomization/permutationseed', scip_seed)  # SCIP default at 0
 
+        # # 初始化时，更靠近strong
+        # m.setRealParam("branching/relpscost/minreliable", 5.0)     # 至少 10 次 strong branching 才算可靠
+        # m.setRealParam("branching/relpscost/maxreliable", 10.0)     # 最多 20 次 strong branching 也得可靠了
+        # m.setIntParam('branching/relpscost/initcand', 200)          
+
+
         m.readProblem(instance)
 
         if scip_params['cutoff']:
