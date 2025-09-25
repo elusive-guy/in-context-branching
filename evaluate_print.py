@@ -9,21 +9,21 @@ logs_path = 'logs_miplib_small'
 # method_name = 'TreeGate-p'              # 3179.55 3179.55
 # method_name = 'TreeGate'                # 2146.75 2180.04
 # method_name = 'Mamba-Branching-p'       # 2272.43 2272.43
-method_name = 'Mamba-Branching'         # 2054.99 2077.55
+method_name = 'Mamba-Branching'         # 2068.83 2091.54
 # method_name = 'Mamba-Branching-p-ncl'   # 3000.92 3000.92
 # method_name = 'Transformer-Branching'   # 3078.56 3120.04
 # method_name = 'Transformer-Branching-p' # 5138.15 5138.15
 # method_name = 'T-BranT'
 
-logs_path = 'logs_miplib_large'
-method_name = 'easy-Mamba-Branching'    # 1819.32 2053.91
-# method_name = 'easy-T-BranT'
-# method_name = 'easy-TreeGate'    
-# method_name = 'easy-scip'    
-# method_name = 'hard-Mamba-Branching'    # 12319.55
-# method_name = 'hard-scip'  
-# method_name = 'hard-T-BranT'  
-# method_name = 'hard-TreeGate'  
+# logs_path = 'logs_miplib_large'
+# method_name = 'easy-Mamba-Branching'    # 1819.32 2053.91
+# # method_name = 'easy-T-BranT'
+# # method_name = 'easy-TreeGate'    
+# # method_name = 'easy-scip'    
+# # method_name = 'hard-Mamba-Branching'    # 12319.55
+# # method_name = 'hard-scip'  
+# # method_name = 'hard-T-BranT'  
+# # method_name = 'hard-TreeGate'  
 
 
 all_fair_nnodes_list = []

@@ -12,9 +12,9 @@
     "gap": 0.0,
     "primal_bound": -847.0,
     "dual_bound": 1e+20,
-    "primaldualintegral": 1473.8464795247276,
-    "scip_solve_time": 179.200265,
-    "scip_presolve_time": 3.007661,
-    "opt_time_process": 179.25347244299996,
-    "opt_time_wallclock": 179.20032858848572
+    "primaldualintegral": 1468.2147058576322,
+    "scip_solve_time": 176.465918,
+    "scip_presolve_time": 3.014029,
+    "opt_time_process": 176.50400359399998,
+    "opt_time_wallclock": 176.46596336364746
 }
