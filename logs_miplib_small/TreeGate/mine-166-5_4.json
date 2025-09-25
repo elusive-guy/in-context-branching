@@ -5,15 +5,15 @@
     "nnodes": 83,
     "fair_nnodes": 149,
     "nnodes_left": 0,
-    "nLP_iterations": 17732,
-    "max_depth": 14,
+    "nLP_iterations": 17777,
+    "max_depth": 10,
     "status": "infeasible",
     "gap": 0.0,
     "primal_bound": -566395707.87083,
     "dual_bound": 1e+20,
-    "primaldualintegral": 903.9913998667367,
-    "scip_solve_time": 41.067699,
-    "scip_presolve_time": 5.10344,
-    "opt_time_process": 41.08446853399994,
-    "opt_time_wallclock": 41.06776833534241
+    "primaldualintegral": 841.6108842521033,
+    "scip_solve_time": 39.574604,
+    "scip_presolve_time": 4.530544,
+    "opt_time_process": 39.58589784900005,
+    "opt_time_wallclock": 39.57467436790466
 }
