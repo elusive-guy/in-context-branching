@@ -51,7 +51,7 @@ class TreeFeature:
 
     def before_reset(self, model):
         """
-        This function will be called 
+        This function will be called
         at initialization of the environment (before dynamics are reset).
         """
         pass
@@ -66,5 +66,5 @@ class TreeFeature:
 
         node_state = model.getNodeState(self.node_dim)
         mip_state = model.getMIPState(self.mip_dim)
-        
+
         return (cands_state_mat, node_state, mip_state)

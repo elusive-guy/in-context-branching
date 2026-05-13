@@ -8,6 +8,63 @@ import torch.nn.functional as F
 from collections import deque
 import copy
 
+def _node_lower_bound(node):
+    value = node.getLowerbound()
+    if value is None:
+        raise RuntimeError("SCIP node getLowerbound() returned None")
+    return float(value)
+
+
+def _current_node_lower_bound(model):
+    current_node = model.getCurrentNode()
+    if current_node is None:
+        raise RuntimeError("Unable to read current SCIP node for reward computation")
+    return _node_lower_bound(current_node)
+
+
+def _branch_children(model):
+    children = list(model.getChildren())
+    if len(children) == 0:
+        children = list(model.getOpenNodes()[1])
+    if len(children) < 2:
+        raise RuntimeError(f"Expected at least 2 child nodes after branching, got {len(children)}")
+    return children[:2]
+
+
+def _branch_reward(model, parent_lower_bound):
+    child_bounds = [_node_lower_bound(child) for child in _branch_children(model)]
+    return float(min(child_bounds) - parent_lower_bound)
+
+
+def _current_node_depth(model, fallback_depth):
+    current_node = model.getCurrentNode()
+    if current_node is None:
+        return fallback_depth
+
+    value = current_node.getDepth()
+    if value is None:
+        return fallback_depth
+
+    return int(value)
+
+
+def _override_reward(raw_reward, mode, depth, max_value, min_value, depth_scale):
+    if mode == "none":
+        return raw_reward
+    if mode == "zero":
+        return 0.0
+    if mode == "max":
+        return max_value
+
+    progress = min(max(depth, 0), depth_scale) / depth_scale
+    if mode == "increasing":
+        return min_value + (max_value - min_value) * progress
+    if mode == "decreasing":
+        return max_value - (max_value - min_value) * progress
+
+    raise ValueError(f"Unsupported reward override mode: {mode}")
+
+
 class Tree:
     """
     Container for a B&B search Tree
@@ -24,7 +81,7 @@ class Tree:
 
     def update(self, curr_scip_id, parent_scip_id, curr_node_feature, curr_mip_feature, curr_var_feature, curr_cand_features, branch_status=None):
         # pdb.set_trace()
-        if curr_scip_id in self.scip_id_list: 
+        if curr_scip_id in self.scip_id_list:
             if branch_status == scip.SCIP_RESULT.BRANCHED:
                 # replace
                 # pdb.set_trace()
@@ -33,7 +90,7 @@ class Tree:
                 self.mip_feature[id] = curr_mip_feature
                 self.var_feature[id] = curr_var_feature
                 self.cand_features[id] = curr_cand_features
-                
+
         else:
             id = self.num_node
             self.num_node = self.num_node + 1
@@ -44,12 +101,12 @@ class Tree:
 
             self.scipIdMapping[str(curr_scip_id)] = id
             self.scip_id_list.append(curr_scip_id)
-            
+
             if parent_scip_id is not None:
                 parent_id = self.scipIdMapping[str(parent_scip_id)]
                 self.edge_index.append([id, parent_id])
                 self.edge_index.append([parent_id, id])
-    
+
     def getTreeNodeFeature(self, scip_idx):
         index = self.scipIdMapping[str(scip_idx)]
         return self.node_feature[index], self.mip_feature[index], self.var_feature[index]
@@ -72,7 +129,9 @@ class MambaEvalBrancher(Brancher):
     """
     def __init__(
         self, model, device, policy,
-        llm, state_dims, verbose, max_seq_len, is_init, relpscost_times):
+        llm, state_dims, verbose, max_seq_len, is_init, relpscost_times, use_reward=True,
+        reward_override="none", reward_override_max_value=1.0,
+        reward_override_min_value=0.0, reward_override_depth_scale=49):
         super(MambaEvalBrancher, self).__init__()
 
         self.model = model
@@ -87,11 +146,29 @@ class MambaEvalBrancher(Brancher):
         self.branch_count = 0
         self.branchexec_count = 0
         self.episode_rewards = []
+        self.raw_episode_rewards = []
 
         self.seq_len = max_seq_len
         self.input_seq = deque(maxlen=self.seq_len)
         self.is_init = is_init
         self.relpscost_times = relpscost_times
+        self.use_reward = use_reward
+        self.reward_override = reward_override
+        self.reward_override_max_value = reward_override_max_value
+        self.reward_override_min_value = reward_override_min_value
+        self.reward_override_depth_scale = max(1, reward_override_depth_scale)
+
+    def get_reward(self, parent_lower_bound, depth):
+        raw_reward = _branch_reward(self.model, parent_lower_bound)
+        reward = _override_reward(
+            raw_reward,
+            self.reward_override,
+            depth,
+            self.reward_override_max_value,
+            self.reward_override_min_value,
+            self.reward_override_depth_scale,
+        )
+        return raw_reward, reward
 
     def choose(self, probs):
         if len(probs.size()) == 0:
@@ -118,13 +195,13 @@ class MambaEvalBrancher(Brancher):
         state = torch.cat((node_state, mip_state), dim=0).unsqueeze(0)
         cands_state_mat = cands_state_mat.unsqueeze(0)
         # probs = self.policy(cands_state_mat, state, False)
-        
+
         # new_cans_state_mat.shape = (1, candidate_num, 8)
         new_cands_state_mat, _  = self.policy(
             cands_state_mat, state
         )
 
- 
+
         current_candidate_num = new_cands_state_mat.shape[1]
         self.input_seq.append(new_cands_state_mat)
 
@@ -133,6 +210,8 @@ class MambaEvalBrancher(Brancher):
 
         # if self.is_init and len(input_seq_list) < self.seq_len:
         if self.is_init and self.branch_count < self.relpscost_times:
+            parent_lower_bound = _current_node_lower_bound(self.model)
+            current_depth = _current_node_depth(self.model, self.branch_count)
             result = self.model.executeBranchRule('relpscost', allowaddcons)
             if result == scip.SCIP_RESULT.BRANCHED:
                 children = self.model.getOpenNodes()[1][0]
@@ -142,8 +221,8 @@ class MambaEvalBrancher(Brancher):
                 nboundchgs = len(boundchgs)
                 assert nboundchgs == 1
 
-                chosen_variable = boundchgs[0].getVar()                
-                
+                chosen_variable = boundchgs[0].getVar()
+
                 # chosen_variable is a SCIP Variable object
                 assert chosen_variable is not None
                 assert chosen_variable.isInLP()
@@ -154,8 +233,15 @@ class MambaEvalBrancher(Brancher):
                     device=new_cands_state_mat.device
                 )
 
-                # 序列更新：加入action
+                raw_reward, reward = self.get_reward(parent_lower_bound, current_depth)
+                self.raw_episode_rewards.append(raw_reward)
+                self.episode_rewards.append(reward)
+
+                # Add action to the sequence
                 self.input_seq.append(new_cands_state_mat[:,action,:].unsqueeze(0))
+                if self.use_reward:
+                    reward_tensor = torch.tensor([[reward]], dtype=torch.float32, device=new_cands_state_mat.device)
+                    self.input_seq.append(self.llm.embed_reward(reward_tensor))
 
                 self.branch_count += 1
 
@@ -177,19 +263,18 @@ class MambaEvalBrancher(Brancher):
                 1, sum(candidates_num),
                 dtype=torch.long, device=new_cands_state_mat.device
             )
-            
-            # state和action共享一个cnt
+
+            # State, action, and optional reward tokens share one position id
             position_cnt = 0
+            position_group_size = 3 if self.use_reward else 2
             for i in range(len(input_seq_list)):
                 start_pos = sum(candidates_num[:i])
                 states_pos = slice(start_pos, start_pos + candidates_num[i])
-                if i % 2 == 0:
-                    position_ids[:, states_pos] = position_cnt
-                else:
-                    position_ids[:, states_pos] = position_cnt
+                position_ids[:, states_pos] = position_cnt
+                if i % position_group_size == position_group_size - 1:
                     position_cnt += 1
 
-                
+
             input_embeds = torch.cat(input_seq_list, dim=1)
 
             with torch.no_grad():
@@ -203,11 +288,10 @@ class MambaEvalBrancher(Brancher):
             outputs_logits = outputs_embeds.mean(dim=-1).squeeze(0)  # shape: (max_candidates,)
             action = outputs_logits.argmax()
 
-            # 序列更新：加入action
-            self.input_seq.append(new_cands_state_mat[:,action,:].unsqueeze(0))
-
             # define the SCIP branch var
             var = cands[action.item()]
+            parent_lower_bound = _current_node_lower_bound(self.model)
+            current_depth = _current_node_depth(self.model, self.branch_count)
             # branch on the selected variable (SCIP Variable object)
             self.model.branchVar(var)
             self.branch_count += 1
@@ -218,6 +302,16 @@ class MambaEvalBrancher(Brancher):
 
             result = scip.SCIP_RESULT.BRANCHED
             if result == scip.SCIP_RESULT.BRANCHED:
+                raw_reward, reward = self.get_reward(parent_lower_bound, current_depth)
+                self.raw_episode_rewards.append(raw_reward)
+                self.episode_rewards.append(reward)
+
+                # Add action to the sequence
+                self.input_seq.append(new_cands_state_mat[:,action,:].unsqueeze(0))
+                if self.use_reward:
+                    reward_tensor = torch.tensor([[reward]], dtype=torch.float32, device=new_cands_state_mat.device)
+                    self.input_seq.append(self.llm.embed_reward(reward_tensor))
+
                 try:
                     _, chosen_variable, *_ = self.model.getChildren()[0].getBranchInfos()
                 except:
@@ -232,16 +326,16 @@ class MambaEvalBrancher(Brancher):
 
                     chosen_variable = boundchgs[0].getVar()
                     # _, chosen_variable, *_ = .getBranchInfos()
-                    
+
                 assert chosen_variable is not None
                 assert chosen_variable.isInLP()
-            
-            
-            
+
+
+
         # probs = probs.squeeze()
         # confidence_score, action = self.choose(probs)  # the chosen variable
 
-        
+
         return {'result': result}
 
     def finalize(self):
@@ -300,7 +394,7 @@ class SeqEvalBrancher(Brancher):
         state = torch.cat((node_state, mip_state), dim=0).unsqueeze(0)
         cands_state_mat = cands_state_mat.unsqueeze(0)
         # probs = self.policy(cands_state_mat, state, False)
-        
+
         # new_cans_state_mat.shape = (1, candidate_num, 8)
         new_cands_state_mat, _  = self.policy(
             cands_state_mat, state
@@ -336,7 +430,7 @@ class SeqEvalBrancher(Brancher):
 
         # pre_action_embedding.shape = [8]
         pre_action_embedding = outputs_embeds[0, -1, :]
-        
+
         # new_cands_state_mat.shape = (1, candidate_num, 8)
         similarity = F.cosine_similarity(
             pre_action_embedding, new_cands_state_mat,
@@ -382,7 +476,7 @@ class SeqEvalBrancher(Brancher):
 
                 chosen_variable = boundchgs[0].getVar()
                 # _, chosen_variable, *_ = .getBranchInfos()
-                
+
             assert chosen_variable is not None
             assert chosen_variable.isInLP()
 
@@ -432,7 +526,7 @@ class ILEvalBrancher(Brancher):
             result = self.model.executeBranchRule('relpscost', allowaddcons)
             if result == scip.SCIP_RESULT.BRANCHED:
                 self.branch_count += 1
-                
+
                 try:
                     _, chosen_variable, *_ = self.model.getChildren()[0].getBranchInfos()
                 except:
@@ -445,13 +539,13 @@ class ILEvalBrancher(Brancher):
                     nboundchgs = len(boundchgs)
                     assert nboundchgs == 1
 
-                    chosen_variable = boundchgs[0].getVar()                
-                
+                    chosen_variable = boundchgs[0].getVar()
+
                 # chosen_variable is a SCIP Variable object
                 assert chosen_variable is not None
                 assert chosen_variable.isInLP()
 
-            return {'result': result} 
+            return {'result': result}
 
         # get state representations
         cands, cands_pos, cands_state_mat = self.model.getCandsState(self.var_dim, self.branchexec_count)
@@ -469,7 +563,7 @@ class ILEvalBrancher(Brancher):
         cands_state_mat = cands_state_mat.unsqueeze(0)
         probs = self.policy(cands_state_mat, state, False)
 
-        
+
         probs = probs.squeeze()
         confidence_score, action = self.choose(probs)  # the chosen variable
 
@@ -499,7 +593,7 @@ class ILEvalBrancher(Brancher):
 
                 chosen_variable = boundchgs[0].getVar()
                 # _, chosen_variable, *_ = .getBranchInfos()
-                
+
             assert chosen_variable is not None
             assert chosen_variable.isInLP()
 
@@ -542,7 +636,7 @@ class SCIPCollectBrancher(Brancher):
         self.collect_dict = OrderedDict()  # data dictionary to be filled with states and labels
         self.nnodes_list = []
         self.nnodesleft_list = []
-        
+
         # self.searchTree = Tree()
 
     def branchexeclp(self, allowaddcons):
@@ -558,7 +652,7 @@ class SCIPCollectBrancher(Brancher):
         cands_state_mat.astype('float32')
         node_state = self.model.getNodeState(self.node_dim).astype('float32')
         mip_state = self.model.getMIPState(self.mip_dim).astype('float32')
-        
+
         if self.explore:
             # branch with explorer
             assert isinstance(self.explorer, str)
@@ -569,7 +663,7 @@ class SCIPCollectBrancher(Brancher):
             if result == scip.SCIP_RESULT.BRANCHED:
                 self.explorer_count += 1
                 self.branch_count += 1
-                
+
                 # # getOpenNodes, return leaves, children, siblings
                 # children = self.model.getOpenNodes()[1][0]
 
@@ -582,15 +676,15 @@ class SCIPCollectBrancher(Brancher):
                 # chosen_variable = boundchgs[0].getVar()
                 # assert chosen_variable is not None
                 # assert chosen_variable.isInLP()
-                
+
                 # branch_cand_state = cands_state_mat[cands_pos.index(chosen_variable.getCol().getLPPos()), :]
-                
+
                 # curr_scip_id = self.model.getCurrentNode().getNumber()
                 # parent_scip_id = None if self.model.getNNodes() == 1 else self.model.getCurrentNode().getParent().getNumber()
 
                 # self.searchTree.update(curr_scip_id, parent_scip_id, node_state, mip_state, branch_cand_state, cands_state_mat, result)
 
-                
+
                 if self.verbose:
                     # print(curr_scip_id, parent_scip_id)
                     print('\tExplore count: {} (exec. {}).'.format(self.explorer_count, self.branchexec_count))
@@ -600,11 +694,12 @@ class SCIPCollectBrancher(Brancher):
             self.branchexec_count += 1
             self.nnodes_list.append(self.model.getNNodes())
             self.nnodesleft_list.append(self.model.getNNodesLeft())
+            parent_lower_bound = _current_node_lower_bound(self.model)
             result = self.model.executeBranchRule(self.expert, allowaddcons)
             if result == scip.SCIP_RESULT.BRANCHED:
                 self.collect_count += 1
                 self.branch_count += 1
-                
+
                 try:
                     _, chosen_variable, *_ = self.model.getChildren()[0].getBranchInfos()
                 except:
@@ -617,8 +712,10 @@ class SCIPCollectBrancher(Brancher):
                     nboundchgs = len(boundchgs)
                     assert nboundchgs == 1
 
-                    chosen_variable = boundchgs[0].getVar()                
-                
+                    chosen_variable = boundchgs[0].getVar()
+
+                reward = _branch_reward(self.model, parent_lower_bound)
+
                 # chosen_variable is a SCIP Variable object
                 assert chosen_variable is not None
                 assert chosen_variable.isInLP()
@@ -630,8 +727,8 @@ class SCIPCollectBrancher(Brancher):
 
                 # if self.verbose:
                 #     print(curr_scip_id, parent_scip_id)
-            
-            
+
+
                 self.collect_dict[self.collect_count] = {
                     'cands_state_mat': cands_state_mat,
                     'mip_state': mip_state,
@@ -639,29 +736,32 @@ class SCIPCollectBrancher(Brancher):
                     'tree_features': np.hstack([node_state, mip_state]),
                     'varLPpos': chosen_variable.getCol().getLPPos(),
                     'varRELpos': cands_pos.index(chosen_variable.getCol().getLPPos()),
+                    'reward': reward,
                     # 'global_node_feature': copy.deepcopy(self.searchTree.node_feature),
                     # 'global_mip_feature': copy.deepcopy(self.searchTree.mip_feature),
                     # 'global_var_feature': copy.deepcopy(self.searchTree.var_feature),
                     # 'edge_index': copy.deepcopy(self.searchTree.edge_index)
                 }
-                
+
                 # self.searchTree.update(curr_scip_id, parent_scip_id, node_state, mip_state, branch_cand_state, cands_state_mat, result)
-                
+
                 if self.verbose:
                     # if self.collect_count % 1000 == 0:
                     print('\tBranch count: {} (exec. {}). '
                         'Selected varLPpos: {}. '
                         'Selected varRELpos: {}. '
-                        'Num cands: {}'.format(self.branch_count, self.branchexec_count,
+                        'Num cands: {}. '
+                        'Reward: {}'.format(self.branch_count, self.branchexec_count,
                                                 chosen_variable.getCol().getLPPos(),
                                                 cands_pos.index(chosen_variable.getCol().getLPPos()),
                                                 len(cands),
+                                                reward,
                                                 ))
-                    
+
                     # num_current_node = self.model.getCurrentNode().getNumber()
                     # num_total = self.model.getNNodes()
                     # print('branchext:{}, num_curr:{}, num_total:{}'.format(self.branchexec_count, num_current_node, num_total))
-                    
+
         return {'result': result}
 
     def finalize(self):
@@ -773,7 +873,7 @@ class SCIPCollectEnv:
         m.freeProb()
 
         return exp_dict, brancher.collect_dict
-    
+
 class ILEvalEnv:
     """
     Environment to evaluate a trained Imitation Learning policy, using ILEvalBrancher.
@@ -883,17 +983,25 @@ class ILEvalEnv:
         m.freeProb()
 
         return exp_dict
-    
-    
+
+
 class SeqEvalEnv:
     """
     Environment to evaluate a trained Imitation Learning policy, using ILEvalBrancher.
     The specified branching policy is a trained IL policy.
     """
-    def __init__(self, device, max_seq_len=99, relpscost_times=0):
+    def __init__(
+        self, device, max_seq_len=99, relpscost_times=0, use_reward=True,
+        reward_override="none", reward_override_max_value=1.0,
+        reward_override_min_value=0.0, reward_override_depth_scale=49):
         self.device = device
         self.max_seq_len = max_seq_len
         self.relpscost_times = relpscost_times
+        self.use_reward = use_reward
+        self.reward_override = reward_override
+        self.reward_override_max_value = reward_override_max_value
+        self.reward_override_min_value = reward_override_min_value
+        self.reward_override_depth_scale = reward_override_depth_scale
 
     def run_episode(self, instance, name, policy, policy_name, llm, llm_name,
                     state_dims, scip_seed, cutoff_value, scip_limits,
@@ -929,7 +1037,7 @@ class SeqEvalEnv:
         # # 初始化时，更靠近strong
         # m.setRealParam("branching/relpscost/minreliable", 5.0)     # 至少 10 次 strong branching 才算可靠
         # m.setRealParam("branching/relpscost/maxreliable", 10.0)     # 最多 20 次 strong branching 也得可靠了
-        # m.setIntParam('branching/relpscost/initcand', 200)          
+        # m.setIntParam('branching/relpscost/initcand', 200)
 
 
         m.readProblem(instance)
@@ -949,7 +1057,12 @@ class SeqEvalEnv:
             verbose=verbose,
             max_seq_len=self.max_seq_len,
             is_init=is_init,
-            relpscost_times=self.relpscost_times
+            relpscost_times=self.relpscost_times,
+            use_reward=self.use_reward,
+            reward_override=self.reward_override,
+            reward_override_max_value=self.reward_override_max_value,
+            reward_override_min_value=self.reward_override_min_value,
+            reward_override_depth_scale=self.reward_override_depth_scale
         )
         m.includeBranchrule(
             brancher,
@@ -985,7 +1098,7 @@ class SeqEvalEnv:
         exp_dict = {
             'name': name,
             'policy': policy_name,
-            'llm': llm_name, 
+            'llm': llm_name,
             'seed': scip_seed,
             'nnodes': m.getNNodes(),
             'fair_nnodes': m.getFairNNodes(bytes(brancher_name, 'utf-8')),  # needs bytes encoding
@@ -1001,6 +1114,12 @@ class SeqEvalEnv:
             'scip_presolve_time': m.getPresolvingTime(),
             'opt_time_process': t1_process - t0_process,
             'opt_time_wallclock': t1 - t0,
+            'reward_override': self.reward_override,
+            'reward_override_max_value': self.reward_override_max_value,
+            'reward_override_min_value': self.reward_override_min_value,
+            'reward_override_depth_scale': self.reward_override_depth_scale,
+            'episode_rewards': brancher.episode_rewards,
+            'raw_episode_rewards': brancher.raw_episode_rewards,
         }
 
         m.freeProb()
