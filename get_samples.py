@@ -1,15 +1,12 @@
 import random
 import pyscipopt
-import ecole.observation
 import torch
 import torch_geometric
 import numpy as np
 import gzip
 import pickle
 from pathlib import Path
-import ecole
 
-from observation import ExploreThenStrongBranch, TreeFeature
 import os
 
 from torch.utils.data import Dataset, DataLoader
@@ -19,12 +16,13 @@ from concurrent.futures import ProcessPoolExecutor, as_completed, ThreadPoolExec
 
 import pyscipopt as scip
 from env import SCIPCollectEnv
+from path_config import ensure_dir, get_output_root, get_test_instances_dir, get_train_instances_dir
 import copy
 
 def get_max_instance_index(base_dir):
     max_index = -1
     pattern = re.compile(r"instance_(\d+)")
-    
+
     if os.path.exists(base_dir):
         for dir_name in os.listdir(base_dir):
             match = pattern.search(dir_name)
@@ -36,13 +34,12 @@ def get_max_instance_index(base_dir):
 
 def process_instance(
     instance_name, seed, k,
-    instance_path, episode_counter
+    instance_path, episode_counter, output_root
 ):
     """处理单个实例的并行函数"""
     # 创建文件夹
-    instance_dir = f"samples/{instance_name}/instance_{episode_counter}"
-    os.makedirs(instance_dir, exist_ok=True)
-    
+    instance_dir = ensure_dir(get_output_root(output_root) / "samples" / instance_name / f"instance_{episode_counter}")
+
     env = SCIPCollectEnv()
     exp_dict, collect_dict = env.run_episode(
         instance=instance_path,
@@ -71,23 +68,23 @@ def process_instance(
         },
         verbose=False,                   # 是否打印
     )
-    
+
     # 存入数据
-    ff = open(f"{instance_dir}/data.pkl", 'wb')
+    ff = open(instance_dir / "data.pkl", 'wb')
     pickle.dump(collect_dict, ff)
     ff.close()
 
-    
+
     # 保存实例信息
-    with open(f"{instance_dir}/info.json", "w", encoding="utf-8") as f:
+    with open(instance_dir / "info.json", "w", encoding="utf-8") as f:
         json.dump({
             "instance_name": instance_path,
             "episode_counter": episode_counter,
             "sample_counter": len(collect_dict)
         }, f, indent=4)
-    with open(f"{instance_dir}/exp_dict.json", "w", encoding="utf-8") as f:
+    with open(instance_dir / "exp_dict.json", "w", encoding="utf-8") as f:
         json.dump(exp_dict, f, indent=4)
-        
+
     return episode_counter, len(collect_dict)
 
 if __name__ == '__main__':
@@ -98,6 +95,12 @@ if __name__ == '__main__':
     parser.add_argument('--instance_max_samples',type=int, help='strong branching数据集样本数',default=25)
     parser.add_argument('--seed',type=int, help='随机数种子',default=0)
     parser.add_argument('--k',type=int, help='探索几步再收集',default=10)
+    parser.add_argument('--train_instances_dir', type=str, default=str(get_train_instances_dir()))
+    parser.add_argument('--test_instances_dir', type=str, default=str(get_test_instances_dir()))
+    parser.add_argument('--output_root', type=str, default=str(get_output_root()))
+    parser.add_argument('--num_workers', type=int, default=16)
+    parser.add_argument('--seeds', type=int, nargs='+', default=[0, 1, 2, 3, 4])
+    parser.add_argument('--k_values', type=int, nargs='+', default=[0, 1, 5, 10, 15])
 
     args = parser.parse_args()
 
@@ -107,15 +110,17 @@ if __name__ == '__main__':
     np.random.seed(args.seed)
 
 
+    output_root = get_output_root(args.output_root)
+    train_instances_dir = get_train_instances_dir(args.train_instances_dir)
+    test_instances_dir = get_test_instances_dir(args.test_instances_dir)
+
     test_instances_name = [
-        # path.name for path in Path("/home/data1/branch-search-trees-dataset/test_instances").glob("*.mps.gz")
-        path.name for path in Path("/home/data1/TBranT-dataset/test_instances").glob("*.mps.gz")
+        path.name for path in test_instances_dir.glob("*.mps.gz")
     ]
 
 
     train_instances = [
-        # str(path) for path in Path("/home/data1/branch-search-trees-dataset/train_instances").glob("*.mps.gz")
-        str(path) for path in Path("/home/data1/TBranT-dataset/train_instances").glob("*.mps.gz") 
+        str(path) for path in train_instances_dir.glob("*.mps.gz")
         if not (path.name in test_instances_name)
     ]
 
@@ -123,23 +128,23 @@ if __name__ == '__main__':
     np.random.shuffle(train_instances)
 
     # 确定工作进程数
-    num_workers = 16
+    num_workers = args.num_workers
 
     # 使用ProcessPoolExecutor
     with ProcessPoolExecutor(max_workers=num_workers) as executor:
         futures = []
         results = []
 
-        for seed in range(5):
-            for k in [0, 1, 5, 10, 15]:
+        for seed in args.seeds:
+            for k in args.k_values:
 
                 instance_name = f"{init_instance_name}_s{seed}_k{k}"
-                
+
                 # 获取最大索引
-                max_index = get_max_instance_index(f"samples/{instance_name}/")
+                max_index = get_max_instance_index(output_root / "samples" / instance_name)
                 start_index = max_index + 1
                 end_index = min(start_index + args.instance_max_samples, len(train_instances))
-                
+
                 # 提交所有任务
                 for idx, instance_path in enumerate(train_instances[start_index:end_index], start=start_index):
                     future = executor.submit(
@@ -148,10 +153,11 @@ if __name__ == '__main__':
                         seed=seed,
                         k=k,
                         instance_path=instance_path,
-                        episode_counter=idx
+                        episode_counter=idx,
+                        output_root=str(output_root)
                     )
                     futures.append(future)
-                
+
     # 处理完成的任务
     for future in as_completed(futures):
         try:

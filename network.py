@@ -20,12 +20,12 @@ class TreeNet(nn.Module):
 
     def forward(self, x):
         for layer in self.layers[:-1]:
-            x = F.relu(layer(x))    
+            x = F.relu(layer(x))
         x = self.layers[-1](x)
-        
+
 
         return x
-        
+
 
 class VariableNet(nn.Module):
     def __init__(self, input_size=25, hidden_size=[128, 256, 512], output_size=896):
@@ -78,19 +78,19 @@ class ProjectionNet(nn.Module):
 
         # 计算可学习的temperature
         logit_scale = self.logit_scale.exp()  # 确保scale为正数
-        
+
         # 缩放相似度矩阵
         logits_per_image = logit_scale * (tree_x @ var_x.t())
         logits_per_text = logits_per_image.t()
-        
+
         # 创建标签（对角线为正样本）
         batch_size = var_x.shape[0]
         labels = torch.arange(batch_size, device=var_x.device)
-        
+
         # 双向对比损失
         loss_i = F.cross_entropy(logits_per_image, labels)
         loss_t = F.cross_entropy(logits_per_text, labels)
-        
+
         # 对称损失
         loss = (loss_i + loss_t) / 2
 
@@ -153,12 +153,12 @@ class TreeGateBranchingNet(nn.Module):
         # dim_reduce_factor = 2
 
         # 算出n_layers
-        self.dim_reduce_factor = dim_reduce_factor  
+        self.dim_reduce_factor = dim_reduce_factor
         self.infimum = infimum
         self.n_layers = 0
         self.depth = depth
         self.hidden_size = hidden_size
-        
+
         # 从branch_size开始，乘以dim_reduce_factor，直到大于infimum
         if infimum > branch_size:
             unit_count = branch_size
@@ -170,7 +170,7 @@ class TreeGateBranchingNet(nn.Module):
             while unit_count < branch_size:
                 unit_count *= dim_reduce_factor
                 self.n_layers += 1
-            
+
         # 同样，先构造一个bracnhing net, 和no tree一样
         # 加了个n_units_dict，用来计算H = h + h*2 + h*4 +... + infimum，并且存储每个layer对应的输出维度
         self.n_units_dict = dict.fromkeys(range(self.n_layers))
@@ -181,7 +181,7 @@ class TreeGateBranchingNet(nn.Module):
                 output_dim = int(input_dim * dim_reduce_factor)
             else:
                 output_dim = int(input_dim / dim_reduce_factor)
-                
+
             self.n_units_dict[i] = input_dim
             if i < self.n_layers - 1:
                 layer = [nn.Linear(input_dim, output_dim),
@@ -198,12 +198,12 @@ class TreeGateBranchingNet(nn.Module):
 
         # n_attentional_units = H = h + h*2 + h*4 +... + infimum
         self.n_attentional_units = sum(self.n_units_dict.values())
-        
+
         # Tree输入（61维），一次到达H
         if depth == 1:
             self.GatingNet += [nn.Linear(tree_state_size, self.n_attentional_units),
                                nn.Sigmoid()]
-        
+
         # 否则，先到hidden_size，然后过depth-2次hidden_size到hiddent_size，最后再到H
         else:
             self.GatingNet += [nn.Linear(tree_state_size, hidden_size),
@@ -223,32 +223,32 @@ class TreeGateBranchingNet(nn.Module):
         start_slice_idx = 0
         for index, layer in enumerate(self.BranchingNet):
             end_slice_idx = start_slice_idx + self.n_units_dict[index]  # 0~h-1, h ~ h+h/2 - 1, ...
-            
+
             # clip训练中
             if len(cands_state_mat.shape) == 3:
                 attn_slice = attn_weights[:,start_slice_idx:end_slice_idx]
-            
+
             # llm训练中，len(cands_state_mat.shape) == 4
             else:
                 # 选出当前层，对应的attn_weights，作为gate
                 attn_slice = attn_weights[:,:,start_slice_idx:end_slice_idx]
-            
+
             attn_slice = attn_slice.unsqueeze(-2)  # 逐步扩展
             cands_state_mat = cands_state_mat * attn_slice  # No in-place operations, bad for .backward()
-            
+
             # 调制之后，再过branching net
             cands_state_mat = layer(cands_state_mat)
-            
+
             start_slice_idx = end_slice_idx
-        
+
         # branch net输出(candidate_num, infimum)，做一个平均
         # 不做平均池化，做max池化；shape = (batch_size, infimum)
         # 如果是llm，则shape = (batch_size, seq_len, infimum)
         # cands_state_mat.shape = (batch_size, candidate_num, infimum)
         # 或 (batch_size, seq_len, candidate_num, infimum)
-        
+
         # cands_prob = cands_state_mat.max(dim=-2)[0]  # Keep the axis
-        cands_prob = cands_state_mat.mean(dim=-1)      # shape = (batch_size, candidate_num) 
+        cands_prob = cands_state_mat.mean(dim=-1)      # shape = (batch_size, candidate_num)
 
         if is_multi:
             return cands_state_mat, cands_prob
@@ -299,7 +299,7 @@ class TreeGateNet(nn.Module):
         #     nn.Linear(int(infimum/4), 1),
         # )
 
-        
+
         # do the Xavier initialization for the linear layers
         for m in self.modules():
             if isinstance(m, nn.Linear):
@@ -327,7 +327,7 @@ class TreeGateNet(nn.Module):
         #     return cands_prob, cands_state_mat
         # else:
         #     return res # cands_probs
-        
+
         return res # is_multi: cands_state_mat, cands_probs; else: cands_probs
 
 
@@ -350,7 +350,7 @@ class TreeGateNet(nn.Module):
 #             expand=2,    # Block expansion factor
 #         )
 #         # 定义组间位置编码（可学习或固定）
-#         self.position_embed = nn.Embedding(max_seq_length, d_model)  # 与输入同维度        
+#         self.position_embed = nn.Embedding(max_seq_length, d_model)  # 与输入同维度
 #     def forward(self, x, position_ids):
 #         position_embed = self.position_embed(position_ids)
 #         x = x + position_embed  # 将位置编码加到输入
@@ -365,36 +365,37 @@ class AttentionReducer(nn.Module):
             nn.Linear(feature_dim // 2, 1),
             nn.Softmax(dim=1)
         )
-    
+
     def forward(self, x):
         # x shape: (batch_size, max_seq_len, candidate_num, infium)
         if len(x.shape) == 4:
             batch_size, max_seq_len, candidate_num, infium = x.shape
             # 计算注意力权重: (batch_size, max_seq_len, candidate_num, 1)
             attn_weights = self.attention(x)
-            
+
             # 加权求和: (batch_size, max_seq_len, 8)
             output = torch.sum(x * attn_weights, dim=2)
-            
+
             # 为了满足后面的结构，特意改一下把第2个维度留出来
             output = output.view(batch_size, max_seq_len, 1, infium)
-            
+
             return output
         elif len(x.shape) == 3:
             batch_size, candidate_num, infium = x.shape
             # 计算注意力权重: (batch_size, candidate_num, 1)
             attn_weights = self.attention(x)
-            
+
             # 加权求和: (batch_size, 8)
             output = torch.sum(x * attn_weights, dim=1)
-            
+
             output = output.view(batch_size, 1, infium)
 
             return output
-    
+
 class GroupedMamba(nn.Module):
-    def __init__(self, d_model, max_seq_length):
+    def __init__(self, d_model, max_seq_length, use_reward=True):
         super().__init__()
+        self.use_reward = use_reward
         self.mamba = Mamba(
             d_model=d_model, # Model dimension d_model
             d_state=64,  # SSM state expansion factor, typically 64 or 128
@@ -402,27 +403,38 @@ class GroupedMamba(nn.Module):
             expand=2,    # Block expansion factor
         )
         # 定义组间位置编码（可学习或固定）
-        self.position_embed = nn.Embedding(max_seq_length, d_model)  # 与输入同维度        
+        self.position_embed = nn.Embedding(max_seq_length, d_model)  # 与输入同维度
+        if self.use_reward:
+            self.reward_projection = nn.Linear(1, d_model)
         # self.projection = nn.Sequential(
         #     nn.Linear(d_model, d_model // 2),
         #     nn.ReLU(),
         #     nn.Linear(d_model // 2, 1),
         # )
         # self.reducer = AttentionReducer(feature_dim=d_model)
+
+    def embed_reward(self, rewards):
+        if not self.use_reward:
+            raise RuntimeError("Reward embedding was requested, but this GroupedMamba was created with use_reward=False")
+        return self.reward_projection(rewards.float().unsqueeze(-1))
+
     def forward(self, x, position_ids):
         position_embed = self.position_embed(position_ids)
         x = x + position_embed  # 将位置编码加到输入
         return self.mamba(x)
-    
+
 class TransformerDecoder(nn.Module):
-    def __init__(self, embed_size, max_positions=512, num_layers=6, nhead=8, dim_feedforward=32, dropout=0.1):
+    def __init__(self, embed_size, max_positions=512, num_layers=6, nhead=8, dim_feedforward=32, dropout=0.1, use_reward=True):
         super(TransformerDecoder, self).__init__()
-        
+
         self.embed_size = embed_size
-        
+        self.use_reward = use_reward
+
         # 可学习的位置嵌入（根据位置ID查找）
         self.position_embeddings = nn.Embedding(max_positions, embed_size)
-        
+        if self.use_reward:
+            self.reward_projection = nn.Linear(1, embed_size)
+
         # 使用PyTorch内置的TransformerDecoderLayer和TransformerDecoder
         decoder_layer = nn.TransformerDecoderLayer(
             d_model=embed_size,
@@ -431,21 +443,26 @@ class TransformerDecoder(nn.Module):
             dropout=dropout,
             batch_first=True  # 使用(batch, seq, feature)格式
         )
-        
+
         self.transformer_decoder = nn.TransformerDecoder(
             decoder_layer,
             num_layers=num_layers
         )
-        
+
         # 用于生成目标序列的mask
         self.register_buffer("tgt_mask", None)
-        
+
     def _generate_square_subsequent_mask(self, sz):
         """生成用于自回归解码的mask"""
         mask = (torch.triu(torch.ones(sz, sz)) == 1).transpose(0, 1)
         mask = mask.float().masked_fill(mask == 0, float('-inf')).masked_fill(mask == 1, float(0.0))
         return mask
-    
+
+    def embed_reward(self, rewards):
+        if not self.use_reward:
+            raise RuntimeError("Reward embedding was requested, but this TransformerDecoder was created with use_reward=False")
+        return self.reward_projection(rewards.float().unsqueeze(-1))
+
     def forward(self, x, position_ids):
         """
         Args:
@@ -456,14 +473,14 @@ class TransformerDecoder(nn.Module):
         """
         # 获取位置嵌入 (batch_size, seq_len, embed_size)
         pos_embeddings = self.position_embeddings(position_ids)
-        
+
         # 添加位置嵌入到输入中
         x = x + pos_embeddings
-        
+
         # 生成目标mask（用于自回归）
         if self.tgt_mask is None or self.tgt_mask.size(0) != x.size(1):
             self.tgt_mask = self._generate_square_subsequent_mask(x.size(1)).to(x.device)
-        
+
         # 由于我们只是做decoder-only的转换，没有encoder的输出，所以memory设为x
         output = self.transformer_decoder(
             tgt=x,
@@ -471,5 +488,5 @@ class TransformerDecoder(nn.Module):
             tgt_mask=self.tgt_mask,
             memory_mask=None
         )
-        
+
         return output
