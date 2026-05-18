@@ -10,7 +10,7 @@ from typing import List, Dict, Tuple
 import torch
 from torch.utils.data import Dataset, random_split
 import h5py
-from path_config import get_output_root
+from path_config import get_output_root, get_trajectories_dir
 
 class clip_dataset_h5(Dataset):
     def __init__(self, h5_file, max_len = 1000000, node_dim=8, mip_dim=53, var_dim=25):
@@ -209,7 +209,7 @@ def pad_collate(batch: List[Dict[str, torch.Tensor]]) -> Dict[str, torch.Tensor]
     }
 
 
-def get_data_loader_clip(args, data_type="less"):
+def get_data_loader_clip(args):
 
     # # 限制数据集大小，训练clip只用100000个数据
     # sample_files = [str(path) for path in Path("samples/{}/".format(args.instance_name)).glob("instance_*/sample_*.pkl") ]
@@ -223,7 +223,7 @@ def get_data_loader_clip(args, data_type="less"):
     # valid_dataset = ClipDataset(valid_files)
 
     output_root = get_output_root(getattr(args, 'output_root', None))
-    h5_dir = output_root / ("h5_data" if data_type == "large" else f"h5_data_{data_type}")
+    h5_dir = get_trajectories_dir(output_root, args.trajectory_set_name)
     train_dataset = clip_dataset_h5(
         str(h5_dir / "clip_train.h5"),
         args.max_clip_samples,
@@ -253,7 +253,7 @@ def get_data_loader_clip(args, data_type="less"):
 
     return train_loader, valid_loader
 
-def get_data_loader_transformer(args, data_type="less"):
+def get_data_loader_transformer(args):
     # root_path = "samples/{}/".format(args.instance_name)
     # dataset = SequenceDataset(root_path, max_seq_length=args.max_seq_length)
 
@@ -266,7 +266,7 @@ def get_data_loader_transformer(args, data_type="less"):
     # )
 
     output_root = get_output_root(getattr(args, 'output_root', None))
-    h5_dir = output_root / ("h5_data" if data_type == "large" else f"h5_data_{data_type}")
+    h5_dir = get_trajectories_dir(output_root, args.trajectory_set_name)
     train_dataset = transformer_dataset_h5(
         str(h5_dir / f"transformer_train_{args.max_seq_length}.h5"),
         max_len=args.max_train_samples,
@@ -295,4 +295,3 @@ def get_data_loader_transformer(args, data_type="less"):
     )
 
     return train_loader, val_loader
-

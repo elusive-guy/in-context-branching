@@ -5,7 +5,7 @@ import argparse
 
 from dataset_scip import get_data_loader_clip, get_data_loader_transformer
 from network import TreeGateNet
-from path_config import ensure_dir, get_output_root
+from path_config import ensure_dir, get_model_dir, get_output_root, utc_now_iso, write_metadata
 
 from torch.utils.tensorboard import SummaryWriter
 
@@ -177,9 +177,8 @@ def finetune_process_large(
     # 这里使用mask，因为不能把candidates对应的那些东西mask掉，不然就跟strong_actions的shape对不上了
     # 而且那些位置有也不会有事儿，那些位置action里肯定不会有
 
-    if args.data_type == 'large' or args.data_type == 'mid':
-        # outputs_logits = torch.clamp(outputs_logits, min=-100, max=100)
-        outputs_logits = torch.clamp(outputs_logits, min=-50, max=50)
+    # outputs_logits = torch.clamp(outputs_logits, min=-100, max=100)
+    outputs_logits = torch.clamp(outputs_logits, min=-50, max=50)
 
     loss = F.cross_entropy(
         outputs_logits[masks], strong_actions[masks]
@@ -238,7 +237,9 @@ if __name__ == '__main__':
     parser.add_argument('--gpu',type=int, help='使用哪块gpu',default=1)
     parser.add_argument('--batch_size',type=int, help='batch size',default=32)
     parser.add_argument('--clip_batch_size',type=int, help='clip batch size',default=32)
-    parser.add_argument('--run_id',type=int, help='run id',default=11)
+    parser.add_argument('--model_name', type=str, required=True, help='Model name')
+    parser.add_argument('--parent_model_name', type=str, default=None, help='TreeGate model name used to initialize sequence training')
+    parser.add_argument('--trajectory_set_name', type=str, required=True, help='Converted trajectory set name')
     parser.add_argument('--is_clip', action='store_true', help='Whether clip is trained or not')
     parser.add_argument('--max_seq_length',type=int, help='最大序列长度', default=100)
     parser.add_argument('--max_candidates_num',type=int, help='最大candidates数长度',default=20000)
@@ -251,7 +252,6 @@ if __name__ == '__main__':
     parser.add_argument('--lr',type=float, help='学习率',default=1e-3)
     parser.add_argument('--clip_lr',type=float, help='学习率',default=1e-4)
     parser.add_argument('--is_multi_gpu', action='store_true', help='是否使用多卡')
-    parser.add_argument('--data_type',type=str, help='数据量',default='less')
     parser.add_argument('--output_root', type=str, default=str(get_output_root()))
     parser.add_argument('--no_reward', action='store_true', help='Disable reward token in sequence model')
 
@@ -265,22 +265,20 @@ if __name__ == '__main__':
     """
 
     output_root = get_output_root(args.output_root)
-    writer = SummaryWriter(log_dir=str(ensure_dir(output_root / 'logs' / args.instance_name / str(args.run_id))))
+    model_root = ensure_dir(get_model_dir(output_root, args.model_name))
+    treegate_pretrain_path = ensure_dir(model_root / "treegate_pretrain")
+    sequence_save_path = ensure_dir(model_root / "sequence")
+    treegate_finetuned_path = ensure_dir(model_root / "treegate_finetuned")
+    writer = SummaryWriter(log_dir=str(ensure_dir(model_root / 'tensorboard')))
 
     if args.is_clip:
-        clip_train_loader, clip_valid_loader = get_data_loader_clip(args, args.data_type)
+        clip_train_loader, clip_valid_loader = get_data_loader_clip(args)
 
 
     clip_model = TreeGateNet(
         infimum = args.embed_dim
     ).to(args.device)
 
-    save_path = ensure_dir(output_root / "models" / str(args.run_id))
-    finetune_save_path = ensure_dir(output_root / "sequence_models" / str(args.run_id))
-    if not save_path.exists():
-        save_path.mkdir(parents=True)
-    if not finetune_save_path.exists():
-        finetune_save_path.mkdir(parents=True)
 
     """是否对projection进行训练"""
     if args.is_clip:
@@ -313,15 +311,27 @@ if __name__ == '__main__':
                 {"train_loss": np.mean(loss_list), "valid_loss": np.mean(valid_loss_list)},
                 epoch
             )
-            torch.save(clip_model.state_dict(), "{}/model_{}.pth".format(save_path, epoch))
+            torch.save(clip_model.state_dict(), treegate_pretrain_path / f"epoch_{epoch}.pth")
 
+        write_metadata(model_root / "metadata.json", {
+            "model_name": args.model_name,
+            "architecture": "treegate",
+            "trajectory_set_name": args.trajectory_set_name,
+            "training_args": vars(args),
+            "checkpoint_dir": str(treegate_pretrain_path),
+            "final_epoch": args.clip_num_epochs - 1,
+            "created_at": utc_now_iso(),
+        })
+        writer.close()
         # clip 训练完成，退出
         sys.exit(0)
 
     else:
+        parent_model_name = args.parent_model_name or args.model_name
+        parent_treegate_path = get_model_dir(output_root, parent_model_name) / "treegate_pretrain" / f"epoch_{args.clip_num_epochs - 1}.pth"
         clip_model.load_state_dict(
             torch.load(
-                "{}/model_{}.pth".format(save_path, args.clip_num_epochs - 1),
+                parent_treegate_path,
                 map_location="cpu",
                 weights_only=True
             )
@@ -332,7 +342,7 @@ if __name__ == '__main__':
     """
     训练Transformer
     """
-    train_loader, valid_loader = get_data_loader_transformer(args, args.data_type)
+    train_loader, valid_loader = get_data_loader_transformer(args)
 
 
     if args.seq_name == 'gpt2' or args.seq_name == 'distilgpt2':
@@ -426,40 +436,39 @@ if __name__ == '__main__':
             if args.is_multi_gpu:
                 torch.save(
                     model.module.state_dict(),
-                    "{}/{}_{}.pth".format(finetune_save_path, args.seq_name, epoch)
+                    sequence_save_path / f"{args.seq_name}_epoch_{epoch}.pth"
                 )
             else:
                 torch.save(
                     model.state_dict(),
-                    "{}/{}_{}.pth".format(finetune_save_path, args.seq_name, epoch)
+                    sequence_save_path / f"{args.seq_name}_epoch_{epoch}.pth"
                 )
         else:
             if args.is_multi_gpu:
-                model.module.save_pretrained("{}/{}".format(finetune_save_path, args.run_id))
+                model.module.save_pretrained(sequence_save_path / args.seq_name)
             else:
-                model.save_pretrained("{}/{}".format(finetune_save_path, args.run_id))
+                model.save_pretrained(sequence_save_path / args.seq_name)
 
         if args.is_multi_gpu:
-            if Path("{}/model_{}.pth".format(save_path, epoch)).exists():
-                torch.save(
-                    clip_model.module.state_dict(),
-                    "{}/model_finetune_{}.pth".format(save_path, epoch)
-                )
-            else:
-                torch.save(
-                    clip_model.module.state_dict(),
-                    "{}/model_{}.pth".format(save_path, epoch)
-                )
+            torch.save(
+                clip_model.module.state_dict(),
+                treegate_finetuned_path / f"epoch_{epoch}.pth"
+            )
         else:
-            if Path("{}/model_{}.pth".format(save_path, epoch)).exists():
-                torch.save(
-                    clip_model.state_dict(),
-                    "{}/model_finetune_{}.pth".format(save_path, epoch)
-                )
-            else:
-                torch.save(
-                    clip_model.state_dict(),
-                    "{}/model_{}.pth".format(save_path, epoch)
-                )
+            torch.save(
+                clip_model.state_dict(),
+                treegate_finetuned_path / f"epoch_{epoch}.pth"
+            )
 
+    write_metadata(model_root / "metadata.json", {
+        "model_name": args.model_name,
+        "architecture": args.seq_name,
+        "parent_model_name": args.parent_model_name,
+        "trajectory_set_name": args.trajectory_set_name,
+        "training_args": vars(args),
+        "sequence_checkpoint_dir": str(sequence_save_path),
+        "treegate_finetuned_checkpoint_dir": str(treegate_finetuned_path),
+        "final_epoch": args.num_epochs - 1,
+        "created_at": utc_now_iso(),
+    })
     writer.close()

@@ -15,7 +15,16 @@ import pickle
 import json
 from concurrent.futures import ProcessPoolExecutor, as_completed, ThreadPoolExecutor
 import multiprocessing as mp
-from path_config import ensure_dir, get_cutoffs_path, get_hard_instances_dir, get_output_root, get_test_instances_dir
+from path_config import (
+    ensure_dir,
+    get_benchmark_cutoffs_path,
+    get_benchmark_test_dir,
+    get_experiment_dir,
+    get_model_dir,
+    get_output_root,
+    utc_now_iso,
+    write_metadata,
+)
 
 def log_print(*args, **kwargs):
     message = ' '.join(map(str, args))
@@ -134,8 +143,10 @@ def remove_module_prefix(state_dict):
 if __name__ == '__main__':
 
     parser = argparse.ArgumentParser()
-    parser.add_argument('--run_id', type=int, default=100, help='run id')
-    parser.add_argument('--evaluate_id', type=int, default=13, help='evaluate id')
+    parser.add_argument('--model_name', type=str, required=True, help='Model name')
+    parser.add_argument('--experiment_name', type=str, required=True, help='Experiment name')
+    parser.add_argument('--benchmark', type=str, default='milp-s', choices=['milp-s', 'milp-l'])
+    parser.add_argument('--eval_split', type=str, default='test', choices=['test', 'easy', 'difficult'])
     parser.add_argument('--gpu_id', type=int, default=1, help='gpu id')
     parser.add_argument('--nb_eval_instances', type=int, default=100, help='nb eval instances')
     parser.add_argument('--llm_name', type=str, default='mamba', help='llm name')
@@ -146,15 +157,15 @@ if __name__ == '__main__':
     parser.add_argument('--is_finetune_clip', action='store_true', help='Whether clip is finetuned or not')
     parser.add_argument('--is_use_llm', action='store_true', help='Whether llm is used or not')
     parser.add_argument('--is_init', action='store_true', help='init the seq')
-    parser.add_argument('--data_type', type=str, default="less", help='data type')
     parser.add_argument('--evaluate_type', type=str, default="test", help='evaluate type')
     parser.add_argument('--num_workers', type=int, default=8, help='num workers')
-    parser.add_argument('--epoch_num', type=int, default=99, help='epoch num')
+    parser.add_argument('--sequence_epoch', type=int, default=99, help='sequence checkpoint epoch')
+    parser.add_argument('--treegate_epoch', type=int, default=49, help='TreeGate pretrain checkpoint epoch')
+    parser.add_argument('--finetuned_treegate_epoch', type=int, default=99, help='finetuned TreeGate checkpoint epoch')
     parser.add_argument('--embed_dim', type=int, default=8, help='candidate embedding dimension')
     parser.add_argument('--output_root', type=str, default=str(get_output_root()))
-    parser.add_argument('--test_instances_dir', type=str, default=str(get_test_instances_dir()))
-    parser.add_argument('--hard_instances_dir', type=str, default=str(get_hard_instances_dir()))
-    parser.add_argument('--cutoffs_path', type=str, default=str(get_cutoffs_path()))
+    parser.add_argument('--test_instances_dir', type=str, default=None)
+    parser.add_argument('--cutoffs_path', type=str, default=None)
     parser.add_argument('--no_reward', action='store_true', help='Disable reward token in sequence model')
     parser.add_argument(
         '--reward_override',
@@ -175,8 +186,6 @@ if __name__ == '__main__':
     if args.reward_override_depth_scale is None:
         args.reward_override_depth_scale = args.max_seq_len
 
-    run_id = args.run_id
-
     DEVICE = f"cuda:{args.gpu_id}" if torch.cuda.is_available() else "cpu"
     args.device = DEVICE
     NB_EVAL_INSTANCES = args.nb_eval_instances
@@ -186,11 +195,11 @@ if __name__ == '__main__':
     导入模型
     """
     output_root = get_output_root(args.output_root)
-    reward_suffix = f"reward-{args.reward_override}"
-    args.logs_dir = ensure_dir(output_root / f"logs_miplib_{args.data_type}_{args.run_id}_{args.evaluate_id}_{reward_suffix}" / args.llm_name)
+    experiment_root = ensure_dir(get_experiment_dir(output_root, args.experiment_name))
+    args.logs_dir = ensure_dir(experiment_root / "logs" / args.llm_name)
 
     # 导入projection model
-    save_path = output_root / "models" / str(run_id)
+    model_root = get_model_dir(output_root, args.model_name)
     if LLM_NAME == "gpt2" or LLM_NAME == "distilgpt2" or LLM_NAME == "transformer" or LLM_NAME == "mamba":
         clip_model = TreeGateNet(
             infimum=args.embed_dim
@@ -209,7 +218,7 @@ if __name__ == '__main__':
     if args.is_finetune_clip:
         clip_model.load_state_dict(
             torch.load(
-                "{}/model_finetune_{}.pth".format(save_path, args.epoch_num),
+                model_root / "treegate_finetuned" / f"epoch_{args.finetuned_treegate_epoch}.pth",
                 map_location="cpu",
                 weights_only=True
             )
@@ -217,7 +226,7 @@ if __name__ == '__main__':
     else:
         clip_model.load_state_dict(
             torch.load(
-                "{}/model_{}.pth".format(save_path, args.epoch_num),
+                model_root / "treegate_pretrain" / f"epoch_{args.treegate_epoch}.pth",
                 map_location="cpu",
                 weights_only=True
             )
@@ -234,7 +243,7 @@ if __name__ == '__main__':
             try:
                 llm_model.load_state_dict(
                     torch.load(
-                        output_root / "sequence_models" / str(run_id) / f"{LLM_NAME}_{args.epoch_num}.pth",
+                        model_root / "sequence" / f"{LLM_NAME}_epoch_{args.sequence_epoch}.pth",
                         map_location="cpu",
                         weights_only=True
                     ),
@@ -244,7 +253,7 @@ if __name__ == '__main__':
             except:
                 llm_model.load_state_dict(
                     remove_module_prefix(torch.load(
-                        output_root / "sequence_models" / str(run_id) / f"{LLM_NAME}_{args.epoch_num}.pth",
+                        model_root / "sequence" / f"{LLM_NAME}_epoch_{args.sequence_epoch}.pth",
                         map_location="cpu",
                         weights_only=True
                     ))
@@ -258,7 +267,7 @@ if __name__ == '__main__':
             try:
                 llm_model.load_state_dict(
                     torch.load(
-                        output_root / "sequence_models" / str(run_id) / f"mamba_{args.epoch_num}.pth",
+                        model_root / "sequence" / f"mamba_epoch_{args.sequence_epoch}.pth",
                         map_location="cpu",
                         weights_only=True
                     )
@@ -267,7 +276,7 @@ if __name__ == '__main__':
             except:
                 llm_model.load_state_dict(
                     remove_module_prefix(torch.load(
-                        output_root / "sequence_models" / str(run_id) / f"mamba_{args.epoch_num}.pth",
+                        model_root / "sequence" / f"mamba_epoch_{args.sequence_epoch}.pth",
                         map_location="cpu",
                         weights_only=True
                     ))
@@ -283,8 +292,8 @@ if __name__ == '__main__':
     )
 
     print("----------------------------------------------------------")
-    print(f"run id: {run_id}")
-    print(f"evaluate id: {args.evaluate_id}")
+    print(f"model name: {args.model_name}")
+    print(f"experiment name: {args.experiment_name}")
     print(f"gpu id: {args.gpu_id}")
     print(f"nb eval instances: {args.nb_eval_instances}")
     print(f"time limit: {args.time_limit}")
@@ -300,7 +309,12 @@ if __name__ == '__main__':
     print(f"reward override depth scale: {args.reward_override_depth_scale}")
 
 
-    if args.data_type == "mid" or args.data_type == "mid_easy":
+    if args.test_instances_dir is None:
+        args.test_instances_dir = str(get_benchmark_test_dir(output_root, args.benchmark, args.eval_split))
+    if args.cutoffs_path is None:
+        args.cutoffs_path = str(get_benchmark_cutoffs_path(output_root, args.benchmark))
+
+    if args.benchmark in ("milp-s", "milp-l"):
 
         # with open("/home/data1/TBranT-dataset/test_instances/info.json", "r") as f:
         #     info_dict = json.load(f)
@@ -326,52 +340,31 @@ if __name__ == '__main__':
             path.name.split(".")[0] for path in Path(args.test_instances_dir).glob("*.mps.gz")
         ]
 
-    elif args.data_type == "mid_hard":
-        with open(Path(args.test_instances_dir) / "info.json", "r") as f:
-            info_dict = json.load(f)
-
-        hard_instances_name = info_dict["hard"]
-        instances = [
-            str(path) for path in Path(args.test_instances_dir).glob("*.mps.gz")
-            if path.name.split(".")[0] in hard_instances_name
-        ]
-
-        instances_name = [
-            path.name.split(".")[0] for path in Path(args.test_instances_dir).glob("*.mps.gz")
-            if path.name.split(".")[0] in hard_instances_name
-        ]
-
-    elif args.data_type == "hard":
-        # with open("/home/data1/benchmark/info.json", "r") as f:
-        #     info_dict = json.load(f)
-
-        # hard_instances_name = info_dict["hard"]
-
-        # instances = [
-        #     str(path) for path in Path("/home/data1/benchmark").glob("*.mps.gz")
-        #     if path.name.split(".")[0] in hard_instances_name
-        # ]
-
-        # instances_name = [
-        #     path.name.split(".")[0] for path in Path("/home/data1/benchmark").glob("*.mps.gz")
-        #     if path.name.split(".")[0] in hard_instances_name
-        # ]
-        instances = [
-            str(path) for path in Path(args.hard_instances_dir).glob("*.mps.gz")
-        ]
-        instances_name = [
-            path.name.split(".")[0] for path in Path(args.hard_instances_dir).glob("*.mps.gz")
-        ]
-
     else:
-        raise ValueError("Invalid data type")
+        raise ValueError("Invalid benchmark")
 
-    if args.data_type == "mid" or args.data_type == "mid_easy" or args.data_type == "mid_hard":
-        cutoffs = pickle.load(open(args.cutoffs_path, 'rb'))
-    elif args.data_type == "hard":
-        cutoffs = json.load(open(args.cutoffs_path, 'r'))
-    else:
-        raise ValueError("Invalid data type")
+    cutoffs = pickle.load(open(args.cutoffs_path, 'rb'))
+    write_metadata(experiment_root / "metadata.json", {
+        "experiment_name": args.experiment_name,
+        "model_name": args.model_name,
+        "benchmark": args.benchmark,
+        "eval_split": args.eval_split,
+        "test_instances_dir": args.test_instances_dir,
+        "cutoffs_path": args.cutoffs_path,
+        "llm_name": args.llm_name,
+        "sequence_epoch": args.sequence_epoch,
+        "treegate_epoch": args.treegate_epoch,
+        "finetuned_treegate_epoch": args.finetuned_treegate_epoch,
+        "is_use_llm": args.is_use_llm,
+        "is_finetune_clip": args.is_finetune_clip,
+        "is_init": args.is_init,
+        "relpscost_times": args.relpscost_times,
+        "time_limit": args.time_limit,
+        "max_seq_len": args.max_seq_len,
+        "reward_override": args.reward_override,
+        "num_workers": args.num_workers,
+        "created_at": utc_now_iso(),
+    })
 
     mp.set_start_method('spawn')
     num_workers = args.num_workers
