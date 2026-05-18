@@ -16,8 +16,17 @@ from concurrent.futures import ProcessPoolExecutor, as_completed, ThreadPoolExec
 
 import pyscipopt as scip
 from env import SCIPCollectEnv
-from path_config import ensure_dir, get_output_root, get_test_instances_dir, get_train_instances_dir
+from path_config import (
+    ensure_dir,
+    get_benchmark_test_dir,
+    get_benchmark_train_dir,
+    get_output_root,
+    get_samples_dir,
+    utc_now_iso,
+    write_metadata,
+)
 import copy
+
 
 def get_max_instance_index(base_dir):
     max_index = -1
@@ -32,13 +41,17 @@ def get_max_instance_index(base_dir):
                     max_index = current_index
     return max_index
 
+
 def process_instance(
-    instance_name, seed, k,
+    sample_set_name, seed, k,
     instance_path, episode_counter, output_root
 ):
     """处理单个实例的并行函数"""
     # 创建文件夹
-    instance_dir = ensure_dir(get_output_root(output_root) / "samples" / instance_name / f"instance_{episode_counter}")
+    instance_dir = ensure_dir(
+        get_samples_dir(output_root, sample_set_name) /
+        f"seed_{seed}" / f"k_{k}" / f"instance_{episode_counter}"
+    )
 
     env = SCIPCollectEnv()
     exp_dict, collect_dict = env.run_episode(
@@ -80,6 +93,8 @@ def process_instance(
         json.dump({
             "instance_name": instance_path,
             "episode_counter": episode_counter,
+            "seed": seed,
+            "k": k,
             "sample_counter": len(collect_dict)
         }, f, indent=4)
     with open(instance_dir / "exp_dict.json", "w", encoding="utf-8") as f:
@@ -87,16 +102,19 @@ def process_instance(
 
     return episode_counter, len(collect_dict)
 
+
 if __name__ == '__main__':
 
     import argparse
     parser = argparse.ArgumentParser(description='get_dataset')
-    parser.add_argument('--instance_name',type=str, help='案例名称',default='miplib_mid')
+    parser.add_argument('--sample_set_name', type=str, required=True, help='Output sample set name')
+    parser.add_argument('--benchmark', type=str, default='milp-s', choices=['milp-s', 'milp-l'])
+    parser.add_argument('--train_split', type=str, default='train')
     parser.add_argument('--instance_max_samples',type=int, help='strong branching数据集样本数',default=25)
     parser.add_argument('--seed',type=int, help='随机数种子',default=0)
     parser.add_argument('--k',type=int, help='探索几步再收集',default=10)
-    parser.add_argument('--train_instances_dir', type=str, default=str(get_train_instances_dir()))
-    parser.add_argument('--test_instances_dir', type=str, default=str(get_test_instances_dir()))
+    parser.add_argument('--train_instances_dir', type=str, default=None)
+    parser.add_argument('--test_instances_dir', type=str, default=None)
     parser.add_argument('--output_root', type=str, default=str(get_output_root()))
     parser.add_argument('--num_workers', type=int, default=16)
     parser.add_argument('--seeds', type=int, nargs='+', default=[0, 1, 2, 3, 4])
@@ -104,15 +122,38 @@ if __name__ == '__main__':
 
     args = parser.parse_args()
 
-    init_instance_name = args.instance_name
-
     random.seed(args.seed)
     np.random.seed(args.seed)
 
 
     output_root = get_output_root(args.output_root)
-    train_instances_dir = get_train_instances_dir(args.train_instances_dir)
-    test_instances_dir = get_test_instances_dir(args.test_instances_dir)
+    train_instances_dir = Path(args.train_instances_dir).expanduser().resolve() if args.train_instances_dir else get_benchmark_train_dir(output_root, args.benchmark, args.train_split)
+    test_instances_dir = Path(args.test_instances_dir).expanduser().resolve() if args.test_instances_dir else get_benchmark_test_dir(output_root, args.benchmark, 'test')
+
+    sample_root = ensure_dir(get_samples_dir(output_root, args.sample_set_name))
+    write_metadata(sample_root / "collection_metadata.json", {
+        "sample_set_name": args.sample_set_name,
+        "benchmark": args.benchmark,
+        "train_split": args.train_split,
+        "train_instances_dir": str(train_instances_dir),
+        "test_instances_dir": str(test_instances_dir),
+        "explorer": "random",
+        "expert": "relpscost",
+        "seeds": args.seeds,
+        "k_values": args.k_values,
+        "instance_max_samples": args.instance_max_samples,
+        "num_workers": args.num_workers,
+        "time_limit": 3600,
+        "scip_params": {
+            "heuristics": False,
+            "cutoff": False,
+            "conflict_usesb": False,
+            "probing_bounds": False,
+            "checksol": False,
+            "reevalage": 0,
+        },
+        "created_at": utc_now_iso(),
+    })
 
     test_instances_name = [
         path.name for path in test_instances_dir.glob("*.mps.gz")
@@ -138,10 +179,9 @@ if __name__ == '__main__':
         for seed in args.seeds:
             for k in args.k_values:
 
-                instance_name = f"{init_instance_name}_s{seed}_k{k}"
-
                 # 获取最大索引
-                max_index = get_max_instance_index(output_root / "samples" / instance_name)
+                base_dir = get_samples_dir(output_root, args.sample_set_name) / f"seed_{seed}" / f"k_{k}"
+                max_index = get_max_instance_index(base_dir)
                 start_index = max_index + 1
                 end_index = min(start_index + args.instance_max_samples, len(train_instances))
 
@@ -149,12 +189,12 @@ if __name__ == '__main__':
                 for idx, instance_path in enumerate(train_instances[start_index:end_index], start=start_index):
                     future = executor.submit(
                         process_instance,
-                        instance_name=instance_name,
+                        sample_set_name=args.sample_set_name,
                         seed=seed,
                         k=k,
                         instance_path=instance_path,
                         episode_counter=idx,
-                        output_root=str(output_root)
+                        output_root=str(output_root),
                     )
                     futures.append(future)
 

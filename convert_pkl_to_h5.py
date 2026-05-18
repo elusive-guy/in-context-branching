@@ -9,57 +9,29 @@ import glob
 import torch
 from sklearn.model_selection import train_test_split
 from pathlib import Path
-from path_config import ensure_dir, get_output_root
+from path_config import ensure_dir, get_output_root, get_samples_dir, get_trajectories_dir, utc_now_iso, write_metadata
 
 
-def _normalize_prefix_path(output_root, sample_dir_prefix):
-    prefix_path = Path(sample_dir_prefix)
-    if not prefix_path.is_absolute():
-        prefix_path = (output_root / prefix_path).resolve()
-    else:
-        prefix_path = prefix_path.resolve()
-    return prefix_path
+def collect_pkl_paths(sample_set_dir, train_seeds=None, valid_seeds=None):
+    sample_set_dir = Path(sample_set_dir)
 
-
-def _extract_seed(sample_dir_name):
-    for part in sample_dir_name.split('_'):
-        if part.startswith('s') and part[1:].isdigit():
-            return int(part[1:])
-    return None
-
-
-def collect_pkl_paths(sample_dir_prefix, train_seeds=None, valid_seeds=None):
-    sample_dir_prefix = Path(sample_dir_prefix)
-    samples_root = sample_dir_prefix.parent
-    prefix_name = sample_dir_prefix.name
-
-    if not samples_root.exists():
-        raise FileNotFoundError(f"Samples directory does not exist: {samples_root}")
-
-    matched_dirs = []
-    for sample_dir in sorted(samples_root.iterdir()):
-        if not sample_dir.is_dir():
-            continue
-        if not sample_dir.name.startswith(prefix_name):
-            continue
-        matched_dirs.append(sample_dir)
-
-    if not matched_dirs:
-        raise FileNotFoundError(
-            f"No sample directories matching prefix '{prefix_name}' were found under {samples_root}"
-        )
+    if not sample_set_dir.exists():
+        raise FileNotFoundError(f"Sample set directory does not exist: {sample_set_dir}")
 
     grouped_paths = {}
-    for sample_dir in matched_dirs:
-        seed = _extract_seed(sample_dir.name)
-        if seed is None:
+    for seed_dir in sorted(sample_set_dir.glob('seed_*')):
+        if not seed_dir.is_dir():
             continue
+        seed_text = seed_dir.name.replace('seed_', '')
+        if not seed_text.isdigit():
+            continue
+        seed = int(seed_text)
         grouped_paths.setdefault(seed, [])
-        grouped_paths[seed].extend(sorted(sample_dir.glob('**/data.pkl')))
+        grouped_paths[seed].extend(sorted(seed_dir.glob('**/data.pkl')))
 
     if not grouped_paths:
         raise FileNotFoundError(
-            f"Matched sample directories were found, but no seed suffixes like '_s0_' were detected under {samples_root}"
+            f"No seeded sample data was detected under {sample_set_dir}"
         )
 
     discovered_seeds = sorted(grouped_paths)
@@ -80,7 +52,6 @@ def collect_pkl_paths(sample_dir_prefix, train_seeds=None, valid_seeds=None):
     for seed in valid_seeds:
         valid_paths.extend(grouped_paths.get(seed, []))
 
-    print(f"Matched sample directories: {[path.name for path in matched_dirs]}")
     print(f"Discovered seeds: {discovered_seeds}")
     print(f"Train seeds: {train_seeds}, valid seeds: {valid_seeds}")
     print(f"Collected {len(train_paths)} train pickle files and {len(valid_paths)} valid pickle files")
@@ -170,17 +141,8 @@ def convert_files(pkl_paths, args, type):
 if __name__ == '__main__':
 
     parser = argparse.ArgumentParser(description='')
-    parser.add_argument(
-        '--pkl_file_dir',
-        type=str,
-        default='./samples/miplib_less'
-    )
-
-    parser.add_argument(
-        '--out_dir',
-        type=str,
-        default='./h5_data_less/'
-    )
+    parser.add_argument('--sample_set_name', type=str, required=True)
+    parser.add_argument('--trajectory_set_name', type=str, required=True)
 
 
     parser.add_argument(
@@ -222,8 +184,8 @@ if __name__ == '__main__':
     args = parser.parse_args()
 
     output_root = get_output_root(args.output_root)
-    args.pkl_file_dir = str(_normalize_prefix_path(output_root, args.pkl_file_dir))
-    args.out_dir = str(ensure_dir((output_root / args.out_dir).resolve()) if not Path(args.out_dir).is_absolute() else ensure_dir(args.out_dir))
+    args.pkl_file_dir = str(get_samples_dir(output_root, args.sample_set_name))
+    args.out_dir = str(ensure_dir(get_trajectories_dir(output_root, args.trajectory_set_name)))
 
     # set the NumPy random seed
     np.random.seed(0)
@@ -236,3 +198,16 @@ if __name__ == '__main__':
 
     convert_files(train_pkl_paths, args, "train")
     convert_files(valid_pkl_paths, args, "valid")
+
+    output_files = sorted(path.name for path in Path(args.out_dir).glob('*.h5'))
+    write_metadata(Path(args.out_dir) / "conversion_metadata.json", {
+        "trajectory_set_name": args.trajectory_set_name,
+        "sample_set_name": args.sample_set_name,
+        "pkl_file_dir": args.pkl_file_dir,
+        "network_mode": args.network_mode,
+        "max_seq_length": args.max_seq_length,
+        "train_seeds": args.train_seeds,
+        "valid_seeds": args.valid_seeds,
+        "output_files": output_files,
+        "created_at": utc_now_iso(),
+    })

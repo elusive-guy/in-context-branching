@@ -1,75 +1,65 @@
 import argparse
+import contextlib
+import io
 import json
 from pathlib import Path
 from scipy.stats.mstats import gmean
 import numpy as np
 import pickle as pkl
-import glob
-from path_config import get_output_root
+from path_config import ensure_dir, get_experiment_dir, get_output_root
 
 
 parser = argparse.ArgumentParser()
-parser.add_argument('--logs_path', type=str, required=True)
+parser.add_argument('--experiment_name', type=str, required=True)
 parser.add_argument('--method_name', type=str, required=True)
 parser.add_argument('--output_root', type=str, default=str(get_output_root()))
 args = parser.parse_args()
 
-logs_path = Path(args.logs_path)
-if not logs_path.is_absolute():
-    logs_path = get_output_root(args.output_root) / logs_path
-
+output_root = get_output_root(args.output_root)
+experiment_dir = get_experiment_dir(output_root, args.experiment_name)
+logs_path = experiment_dir / "logs"
+metrics_dir = ensure_dir(experiment_dir / "metrics")
 method_name = args.method_name
 
 
+def _safe_gmean(values):
+    values = [value for value in values if value is not None]
+    if not values:
+        return None
+    return float(gmean(values))
+
+
+def _print_and_capture(lines, text):
+    print(text)
+    lines.append(text)
+
+
+summary_lines = []
 all_fair_nnodes_list = []
 all_pd_integral_list = []
 all_nnodes_list = []
 all_time_list = []
 all_gap_list = []
-for seed in range(5):
+by_seed = {}
+num_failed = 0
 
+for seed in range(5):
     info_seed_list = [
-        str(path) for path  in Path(
+        str(path) for path in Path(
             logs_path / method_name
         ).glob(f'*_{seed}.json')
     ]
-    if 'scip' in method_name:
-        info_seed_list = [
-            str(path) for path  in glob.glob(
-                f"{logs_path / method_name}"
-                f'/SCIPEval_sandbox_{seed}_relpscost/*_{seed}_*.pkl'
-            )
-        ]
-        data_list = []
-        for info in info_seed_list:
-            with open(info, 'rb') as f:
-                data = pkl.load(f)
+
+    data_list = []
+    for info in info_seed_list:
+        try:
+            with open(info, 'r') as f:
+                data = json.load(f)
             data_list.append(data)
-            print(f"name: {data['name']} seed:{data['seed']} fair_nnodes:{data['fair_nnodes']} time:{data['opt_time_process']}")
-
-    else:
-        if info_seed_list != []:
-
-            data_list = []
-            for info in info_seed_list:
-                with open(info, 'r') as f:
-                    data = json.load(f)
-                data_list.append(data)
-                print(f"name: {data['name']} seed:{data['seed']} fair_nnodes:{data['fair_nnodes']} time:{data['opt_time_process']}")
-
-        else:
-            info_seed_list = [
-                str(path) for path  in Path(
-                    logs_path / method_name
-                ).glob(f'*_{seed}_ILEval_info.pkl')
-            ]
-
-            data_list = []
-            for info in info_seed_list:
-                with open(info, 'rb') as f:
-                    data = pkl.load(f)
-                data_list.append(data)
-                print(f"name: {data['name']} seed:{data['seed']} fair_nnodes:{data['fair_nnodes']} time:{data['opt_time_process']}")
+            _print_and_capture(summary_lines, f"name: {data['name']} seed:{data['seed']} fair_nnodes:{data['fair_nnodes']} time:{data['opt_time_process']}")
+        except Exception as error:
+            num_failed += 1
+            _print_and_capture(summary_lines, f"failed to read {info}: {error}")
 
     fair_nnodes_list = []
     pd_integral_list = []
@@ -89,15 +79,44 @@ for seed in range(5):
     all_time_list.extend(time_list)
     all_gap_list.extend(gap_list)
 
-    print("")
-    print(f"instance num: {len(fair_nnodes_list)}")
-    print(f"seed:{seed} gmean fair_nnodes: {gmean(fair_nnodes_list)} pd integral: {gmean(pd_integral_list)} time: {gmean(time_list)}")
-    print("")
+    by_seed[str(seed)] = {
+        "instance_num": len(fair_nnodes_list),
+        "fair_nnodes_gmean": _safe_gmean(fair_nnodes_list),
+        "primaldualintegral_gmean": _safe_gmean(pd_integral_list),
+        "time_gmean": _safe_gmean(time_list),
+    }
 
-print(f'Overall nnodes: {gmean(all_nnodes_list) :.2f}')
-print(f"Overall fair_nnodes: {gmean(all_fair_nnodes_list) :.2f}")
-print(f"Overall pd integral: {gmean(all_pd_integral_list) :.2f}")
-print(f"Overall time: {gmean(all_time_list) :.2f}")
-print(f"Overall 1-shift time: {gmean([t+1 for t in all_time_list])-1 :.2f}")
-print(f"Mean time: {np.mean(all_time_list) :.2f}")
-print(f"Overall gap: {gmean([gap for gap in all_gap_list ]) :.2f}")
+    _print_and_capture(summary_lines, "")
+    _print_and_capture(summary_lines, f"instance num: {len(fair_nnodes_list)}")
+    _print_and_capture(summary_lines, f"seed:{seed} gmean fair_nnodes: {by_seed[str(seed)]['fair_nnodes_gmean']} pd integral: {by_seed[str(seed)]['primaldualintegral_gmean']} time: {by_seed[str(seed)]['time_gmean']}")
+    _print_and_capture(summary_lines, "")
+
+summary = {
+    "experiment_name": args.experiment_name,
+    "method_name": method_name,
+    "overall": {
+        "nnodes_gmean": _safe_gmean(all_nnodes_list),
+        "fair_nnodes_gmean": _safe_gmean(all_fair_nnodes_list),
+        "primaldualintegral_gmean": _safe_gmean(all_pd_integral_list),
+        "time_gmean": _safe_gmean(all_time_list),
+        "time_shifted_gmean": float(gmean([t + 1 for t in all_time_list]) - 1) if all_time_list else None,
+        "time_mean": float(np.mean(all_time_list)) if all_time_list else None,
+        "gap_gmean": _safe_gmean(all_gap_list),
+    },
+    "by_seed": by_seed,
+    "num_runs": len(all_time_list),
+    "num_failed": num_failed,
+}
+
+_print_and_capture(summary_lines, f"Overall nnodes: {summary['overall']['nnodes_gmean'] :.2f}" if summary['overall']['nnodes_gmean'] is not None else "Overall nnodes: None")
+_print_and_capture(summary_lines, f"Overall fair_nnodes: {summary['overall']['fair_nnodes_gmean'] :.2f}" if summary['overall']['fair_nnodes_gmean'] is not None else "Overall fair_nnodes: None")
+_print_and_capture(summary_lines, f"Overall pd integral: {summary['overall']['primaldualintegral_gmean'] :.2f}" if summary['overall']['primaldualintegral_gmean'] is not None else "Overall pd integral: None")
+_print_and_capture(summary_lines, f"Overall time: {summary['overall']['time_gmean'] :.2f}" if summary['overall']['time_gmean'] is not None else "Overall time: None")
+_print_and_capture(summary_lines, f"Overall 1-shift time: {summary['overall']['time_shifted_gmean'] :.2f}" if summary['overall']['time_shifted_gmean'] is not None else "Overall 1-shift time: None")
+_print_and_capture(summary_lines, f"Mean time: {summary['overall']['time_mean'] :.2f}" if summary['overall']['time_mean'] is not None else "Mean time: None")
+_print_and_capture(summary_lines, f"Overall gap: {summary['overall']['gap_gmean'] :.2f}" if summary['overall']['gap_gmean'] is not None else "Overall gap: None")
+
+with open(metrics_dir / "summary.json", "w", encoding="utf-8") as f:
+    json.dump(summary, f, indent=4, ensure_ascii=False)
+with open(metrics_dir / "summary.txt", "w", encoding="utf-8") as f:
+    f.write("\n".join(summary_lines))
