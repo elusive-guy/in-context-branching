@@ -1,5 +1,5 @@
 import torch
-from network import TreeGateNet, GroupedMamba
+from core.network import TreeGateNet, GroupedMamba
 import pyscipopt
 import numpy as np
 import torch.nn.functional as F
@@ -10,11 +10,18 @@ import argparse
 import logging
 import os
 from pathlib import Path
-from env import ILEvalEnv, SeqEvalEnv
+from core.env import ILEvalEnv, SeqEvalEnv
 import pickle
 import json
 from concurrent.futures import ProcessPoolExecutor, as_completed, ThreadPoolExecutor
 import multiprocessing as mp
+from core.reward_processing import (
+    DEFAULT_INFINITY_REWARD_THRESHOLD,
+    DEFAULT_INVALID_REWARD_VALUE,
+    DEFAULT_REWARD_TOKEN_CLIP,
+    REWARD_TRANSFORM_RAW,
+    SUPPORTED_REWARD_TRANSFORMS,
+)
 from path_config import (
     ensure_dir,
     get_benchmark_cutoffs_path,
@@ -51,6 +58,12 @@ def process_evaluate(SEED, instances_name, instance_file_path, clip_model, llm_m
             reward_override_max_value=args.reward_override_max_value,
             reward_override_min_value=args.reward_override_min_value,
             reward_override_depth_scale=args.reward_override_depth_scale,
+            inference_reward_eval_mode=args.inference_reward_eval_mode,
+            reward_token_clip=args.reward_token_clip,
+            invalid_reward_value=args.invalid_reward_value,
+            clipped_reward_value=args.clipped_reward_value,
+            infinity_reward_threshold=args.infinity_reward_threshold,
+            reward_transform=args.reward_transform,
         )
     else:
         env = ILEvalEnv(device=args.device, relpscost_times=args.relpscost_times)
@@ -177,6 +190,12 @@ if __name__ == '__main__':
     parser.add_argument('--reward_override_max_value', type=float, default=10.0, help='Maximum reward value for override modes')
     parser.add_argument('--reward_override_min_value', type=float, default=0.0, help='Minimum reward value for depth-dependent override modes')
     parser.add_argument('--reward_override_depth_scale', type=int, default=None, help='Tree depth where depth-dependent reward reaches its boundary value')
+    parser.add_argument('--inference_reward_eval_mode', type=str, default='active', choices=['persistent', 'active', 'isolated'])
+    parser.add_argument('--reward_token_clip', type=float, default=DEFAULT_REWARD_TOKEN_CLIP)
+    parser.add_argument('--invalid_reward_value', type=float, default=DEFAULT_INVALID_REWARD_VALUE)
+    parser.add_argument('--clipped_reward_value', type=float, default=None)
+    parser.add_argument('--infinity_reward_threshold', type=float, default=DEFAULT_INFINITY_REWARD_THRESHOLD)
+    parser.add_argument('--reward_transform', type=str, default=REWARD_TRANSFORM_RAW, choices=SUPPORTED_REWARD_TRANSFORMS)
 
 
     args = parser.parse_args()
@@ -236,7 +255,7 @@ if __name__ == '__main__':
 
     if args.is_use_llm:
         if LLM_NAME == "transformer":
-            from network import TransformerDecoder
+            from core.network import TransformerDecoder
             llm_model = TransformerDecoder(
                 args.embed_dim, args.max_embed_ids, use_reward=args.use_reward
             )
@@ -307,6 +326,11 @@ if __name__ == '__main__':
     print(f"reward override max value: {args.reward_override_max_value}")
     print(f"reward override min value: {args.reward_override_min_value}")
     print(f"reward override depth scale: {args.reward_override_depth_scale}")
+    print(f"inference reward eval mode: {args.inference_reward_eval_mode}")
+    print(f"reward token clip: {args.reward_token_clip}")
+    print(f"invalid reward value: {args.invalid_reward_value}")
+    print(f"clipped reward value: {args.clipped_reward_value}")
+    print(f"infinity reward threshold: {args.infinity_reward_threshold}")
 
 
     if args.test_instances_dir is None:
@@ -362,6 +386,12 @@ if __name__ == '__main__':
         "time_limit": args.time_limit,
         "max_seq_len": args.max_seq_len,
         "reward_override": args.reward_override,
+        "inference_reward_eval_mode": args.inference_reward_eval_mode,
+        "reward_token_clip": args.reward_token_clip,
+        "invalid_reward_value": args.invalid_reward_value,
+        "clipped_reward_value": args.clipped_reward_value,
+        "infinity_reward_threshold": args.infinity_reward_threshold,
+        "reward_transform": args.reward_transform,
         "num_workers": args.num_workers,
         "created_at": utc_now_iso(),
     })
