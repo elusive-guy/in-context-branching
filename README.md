@@ -29,6 +29,19 @@ They provide the reward-aware branching interface used by trajectory collection,
 training, and learned-policy evaluation. See `third_party/README.md` for the
 description.
 
+## Artifacts
+
+An artifact subset for the in-context branching pipeline is available in the
+release assets:
+
+    https://github.com/elusive-guy/in-context-branching/releases/tag/artifacts
+
+The artifact archive contains:
+
+    instances/    MILP-S and MILP-L benchmark instances and cutoff files
+    models/       TreeGate and sequence model checkpoints
+    experiments/  Evaluation logs, metadata, and metric summaries
+
 ## Running the Pipeline
 
 All commands below should be executed from the repository root. The examples use
