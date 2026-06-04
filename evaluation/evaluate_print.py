@@ -13,6 +13,13 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--experiment_name', type=str, required=True)
 parser.add_argument('--method_name', type=str, required=True)
 parser.add_argument('--output_root', type=str, default=str(get_output_root()))
+parser.add_argument(
+    '--time_field',
+    type=str,
+    default='opt_time_wallclock',
+    choices=['opt_time_wallclock', 'opt_time_process', 'scip_solve_time'],
+    help='Per-run time field used for solving-time summaries.'
+)
 args = parser.parse_args()
 
 output_root = get_output_root(args.output_root)
@@ -34,6 +41,14 @@ def _print_and_capture(lines, text):
     lines.append(text)
 
 
+def _time_value(data, time_field):
+    if time_field in data:
+        return data[time_field]
+    if "opt_time_process" in data:
+        return data["opt_time_process"]
+    return data["scip_solve_time"]
+
+
 summary_lines = []
 all_fair_nnodes_list = []
 all_pd_integral_list = []
@@ -42,6 +57,9 @@ all_time_list = []
 all_gap_list = []
 by_seed = {}
 num_failed = 0
+
+_print_and_capture(summary_lines, f"time_field: {args.time_field}")
+_print_and_capture(summary_lines, "")
 
 for seed in range(5):
     info_seed_list = [
@@ -56,7 +74,7 @@ for seed in range(5):
             with open(info, 'r') as f:
                 data = json.load(f)
             data_list.append(data)
-            _print_and_capture(summary_lines, f"name: {data['name']} seed:{data['seed']} fair_nnodes:{data['fair_nnodes']} time:{data['opt_time_process']}")
+            _print_and_capture(summary_lines, f"name: {data['name']} seed:{data['seed']} fair_nnodes:{data['fair_nnodes']} time:{_time_value(data, args.time_field)}")
         except Exception as error:
             num_failed += 1
             _print_and_capture(summary_lines, f"failed to read {info}: {error}")
@@ -70,7 +88,7 @@ for seed in range(5):
         fair_nnodes_list.append(data['fair_nnodes'])
         pd_integral_list.append(data['primaldualintegral'])
         nnodes_list.append(data['nnodes'])
-        time_list.append(data['opt_time_process'] if "T-BranT" not in method_name else data['scip_solve_time'])
+        time_list.append(_time_value(data, args.time_field))
         gap_list.append(data['gap'])
 
     all_fair_nnodes_list.extend(fair_nnodes_list)
@@ -81,6 +99,7 @@ for seed in range(5):
 
     by_seed[str(seed)] = {
         "instance_num": len(fair_nnodes_list),
+        "nnodes_gmean": _safe_gmean(nnodes_list),
         "fair_nnodes_gmean": _safe_gmean(fair_nnodes_list),
         "primaldualintegral_gmean": _safe_gmean(pd_integral_list),
         "time_gmean": _safe_gmean(time_list),
@@ -88,12 +107,13 @@ for seed in range(5):
 
     _print_and_capture(summary_lines, "")
     _print_and_capture(summary_lines, f"instance num: {len(fair_nnodes_list)}")
-    _print_and_capture(summary_lines, f"seed:{seed} gmean fair_nnodes: {by_seed[str(seed)]['fair_nnodes_gmean']} pd integral: {by_seed[str(seed)]['primaldualintegral_gmean']} time: {by_seed[str(seed)]['time_gmean']}")
+    _print_and_capture(summary_lines, f"seed:{seed} gmean nnodes: {by_seed[str(seed)]['nnodes_gmean']} fair_nnodes: {by_seed[str(seed)]['fair_nnodes_gmean']} pd integral: {by_seed[str(seed)]['primaldualintegral_gmean']} time: {by_seed[str(seed)]['time_gmean']}")
     _print_and_capture(summary_lines, "")
 
 summary = {
     "experiment_name": args.experiment_name,
     "method_name": method_name,
+    "time_field": args.time_field,
     "overall": {
         "nnodes_gmean": _safe_gmean(all_nnodes_list),
         "fair_nnodes_gmean": _safe_gmean(all_fair_nnodes_list),

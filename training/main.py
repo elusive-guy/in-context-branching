@@ -3,8 +3,8 @@ import torch
 from pathlib import Path
 import argparse
 
-from dataset_scip import get_data_loader_clip, get_data_loader_transformer
-from network import TreeGateNet
+from data.dataset_scip import get_data_loader_clip, get_data_loader_transformer
+from core.network import TreeGateNet
 from path_config import ensure_dir, get_model_dir, get_output_root, utc_now_iso, write_metadata
 
 from torch.utils.tensorboard import SummaryWriter
@@ -23,7 +23,14 @@ import numpy as np
 
 import pynvml
 
-from network import OutputNet
+from core.network import OutputNet
+from core.reward_processing import (
+    DEFAULT_INFINITY_REWARD_THRESHOLD,
+    DEFAULT_INVALID_REWARD_VALUE,
+    DEFAULT_REWARD_TOKEN_CLIP,
+    REWARD_TRANSFORM_RAW,
+    SUPPORTED_REWARD_TRANSFORMS,
+)
 
 from transformers import get_linear_schedule_with_warmup
 import sys
@@ -79,6 +86,16 @@ def finetune_process_large(
     masks = batch['masks'].to(args.device)
 
     rewards = batch['rewards'].to(args.device)
+    loss_masks = batch.get('loss_masks', masks).to(args.device)
+    aux_actions = batch.get('aux_actions')
+    aux_rewards = batch.get('aux_rewards')
+    aux_valid = batch.get('aux_valid')
+    if aux_actions is not None:
+        aux_actions = aux_actions.to(args.device)
+    if aux_rewards is not None:
+        aux_rewards = aux_rewards.to(args.device)
+    if aux_valid is not None:
+        aux_valid = aux_valid.to(args.device)
 
     # ori_candidates.shape = (batch_size, max_seq_length, max_candidates, 25)
     ori_candidates = batch['candidate_features'].to(args.device)
@@ -86,6 +103,8 @@ def finetune_process_large(
     candidates_masks = batch['candidate_masks'].to(args.device)
 
     if ori_candidates.isnan().any() or ori_states.isnan().any() or strong_actions.isnan().any() or rewards.isnan().any() or candidates_masks.isnan().any() or masks.isnan().any():
+        return None
+    if aux_rewards is not None and aux_rewards.isnan().any():
         return None
 
 
@@ -180,9 +199,42 @@ def finetune_process_large(
     # outputs_logits = torch.clamp(outputs_logits, min=-100, max=100)
     outputs_logits = torch.clamp(outputs_logits, min=-50, max=50)
 
-    loss = F.cross_entropy(
-        outputs_logits[masks], strong_actions[masks]
-    )
+    effective_loss_masks = masks & loss_masks
+    if effective_loss_masks.sum() == 0:
+        return None
+
+    flat_logits = outputs_logits.reshape(-1, max_candidates)
+    flat_actions = strong_actions.reshape(-1)
+    exec_losses = F.cross_entropy(
+        flat_logits,
+        flat_actions,
+        reduction='none',
+    ).reshape(batch_size, max_seq_length)
+
+    step_losses = exec_losses
+    if getattr(args, 'use_aux_loss', False):
+        if aux_actions is None or aux_rewards is None or aux_valid is None:
+            raise ValueError("Aux loss was requested, but the batch does not contain aux fields.")
+
+        aux_mask = (
+            effective_loss_masks
+            & aux_valid
+            & (aux_actions >= 0)
+            & (aux_actions < max_candidates)
+            & (aux_rewards > rewards)
+        )
+        if aux_mask.any():
+            aux_actions_safe = aux_actions.clamp(min=0, max=max_candidates - 1)
+            aux_losses = F.cross_entropy(
+                flat_logits,
+                aux_actions_safe.reshape(-1),
+                reduction='none',
+            ).reshape(batch_size, max_seq_length)
+            lambda_aux = float(getattr(args, 'lambda_aux', 1.0))
+            mixed_losses = (exec_losses + lambda_aux * aux_losses) / (1.0 + lambda_aux)
+            step_losses = torch.where(aux_mask, mixed_losses, exec_losses)
+
+    loss = (step_losses * effective_loss_masks.float()).sum() / effective_loss_masks.float().sum()
 
     if args.is_multi_gpu:
         # 如果是多GPU，需要对loss求平均值
@@ -254,6 +306,15 @@ if __name__ == '__main__':
     parser.add_argument('--is_multi_gpu', action='store_true', help='是否使用多卡')
     parser.add_argument('--output_root', type=str, default=str(get_output_root()))
     parser.add_argument('--no_reward', action='store_true', help='Disable reward token in sequence model')
+    parser.add_argument('--sequence_context_mode', type=str, default='all', choices=['all', 'expert'])
+    parser.add_argument('--sequence_loss_mode', type=str, default='expert', choices=['expert', 'all'])
+    parser.add_argument('--use_aux_loss', action='store_true')
+    parser.add_argument('--lambda_aux', type=float, default=1.0)
+    parser.add_argument('--reward_token_clip', type=float, default=DEFAULT_REWARD_TOKEN_CLIP)
+    parser.add_argument('--invalid_reward_value', type=float, default=DEFAULT_INVALID_REWARD_VALUE)
+    parser.add_argument('--clipped_reward_value', type=float, default=None)
+    parser.add_argument('--infinity_reward_threshold', type=float, default=DEFAULT_INFINITY_REWARD_THRESHOLD)
+    parser.add_argument('--reward_transform', type=str, default=REWARD_TRANSFORM_RAW, choices=SUPPORTED_REWARD_TRANSFORMS)
 
     args = parser.parse_args()
     args.use_reward = not args.no_reward
@@ -355,13 +416,13 @@ if __name__ == '__main__':
             device_map = args.device  # 指定 GPU 编号
         )
     elif args.seq_name == 'transformer':
-        from network import TransformerDecoder
+        from core.network import TransformerDecoder
         model = TransformerDecoder(
             embed_size=args.embed_dim, max_positions = args.max_seq_length,
             use_reward=args.use_reward,
         ).to(args.device)
     elif args.seq_name == 'mamba':
-        from network import GroupedMamba
+        from core.network import GroupedMamba
         model = GroupedMamba(
             d_model=args.embed_dim, max_seq_length=args.max_seq_length,
             use_reward=args.use_reward,
