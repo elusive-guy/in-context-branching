@@ -1,0 +1,8 @@
+[submodule "third_party/scip-v601-rb"]
+	path = third_party/scip-v601-rb
+	url = git@github.com:elusive-guy/scip-v601-rb.git
+	branch = reward-branching-v601
+[submodule "third_party/pyscipopt-v149-rb"]
+	path = third_party/pyscipopt-v149-rb
+	url = git@github.com:elusive-guy/pyscipopt-v149-rb.git
+	branch = reward-branching-v149

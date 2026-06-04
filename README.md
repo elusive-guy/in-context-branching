@@ -15,7 +15,19 @@ instance layouts under a shared artifacts directory.
     data/            Pickle-to-H5 conversion and dataset loaders
     evaluation/      Learned-policy, classical-rule, and metric-printing scripts
     training/        TreeGate pretraining and sequence-model training entrypoint
+    third_party/     Modified SCIP and PySCIPOpt forks for reward-aware branching
     path_config.py   Common artifact and benchmark path helpers
+
+## Third-party Dependencies
+
+This project uses modified SCIP and PySCIPOpt forks:
+
+    third_party/scip-v601-rb
+    third_party/pyscipopt-v149-rb
+
+They provide the reward-aware branching interface used by trajectory collection,
+training, and learned-policy evaluation. See `third_party/README.md` for the
+description.
 
 ## Running the Pipeline
 
