@@ -1,0 +1,11 @@
+numpy==1.26.4
+scipy==1.12.0
+h5py==3.16.0
+tensorboard==2.20.0
+transformers==5.5.3
+datasets==4.8.5
+peft==0.18.1
+pynvml==13.0.1
+torch-geometric==2.7.0
+Cython==0.29.37
+ninja==1.13.0
