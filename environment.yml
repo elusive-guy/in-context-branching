@@ -1,0 +1,13 @@
+name: in-context-branching
+channels:
+  - conda-forge
+  - nvidia
+dependencies:
+  - python=3.11
+  - pip
+  - cmake=4.3.3
+  - make=4.4.1
+  - zlib=1.3.2
+  - gcc_linux-64=11.4.0
+  - gxx_linux-64=11.4.0
+  - cuda-nvcc=12.1.105

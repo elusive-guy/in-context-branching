@@ -8,6 +8,19 @@ The current pipeline is centered on multi-policy trajectory collection with
 reward and auxiliary branching evaluations. It supports MILP-S and MILP-L
 instance layouts under a shared artifacts directory.
 
+## Artifacts
+
+An artifact subset for the in-context branching pipeline is available in the
+release assets:
+
+    https://github.com/elusive-guy/in-context-branching/releases/tag/artifacts
+
+The artifact archive contains:
+
+    instances/    MILP-S and MILP-L benchmark instances and cutoff files
+    models/       TreeGate and sequence model checkpoints
+    experiments/  Evaluation logs, metadata, and metric summaries
+
 ## Repository Layout
 
     collection/      Multi-policy trajectory collection scripts
@@ -29,18 +42,18 @@ They provide the reward-aware branching interface used by trajectory collection,
 training, and learned-policy evaluation. See `third_party/README.md` for the
 description.
 
-## Artifacts
+## Environment
 
-An artifact subset for the in-context branching pipeline is available in the
-release assets:
+The project was tested with Python 3.11, PyTorch 2.5.1+cu121, CUDA NVCC
+12.1.105, mamba-ssm 2.3.0, CMake 4.3.3, GCC/G++ 11.4, and zlib 1.3.2.
+Conda-level dependencies are listed in `environment.yml`; regular Python
+dependencies are listed in `requirements.txt`.
 
-    https://github.com/elusive-guy/in-context-branching/releases/tag/artifacts
-
-The artifact archive contains:
-
-    instances/    MILP-S and MILP-L benchmark instances and cutoff files
-    models/       TreeGate and sequence model checkpoints
-    experiments/  Evaluation logs, metadata, and metric summaries
+The solver stack is built from the modified forks under `third_party/`. SCIP
+6.0.1 is intended to be built against SoPlex 4.0.1 with shared libraries and
+ZLIB support. PySCIPOpt is installed from the local fork after SCIP is built,
+because its extension is compiled against the modified SCIP installation.
+`mamba-ssm` 2.3.0 is installed after PyTorch and CUDA NVCC are available.
 
 ## Running the Pipeline
 
